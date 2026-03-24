@@ -150,22 +150,32 @@ async function downloadCaptionSample(
   }
 }
 
-async function loadVideoInfo(candidate: SearchHit, commandRunner: CommandRunner): Promise<any> {
-  const result = await commandRunner.run(
-    "yt-dlp",
-    [
-      "--dump-single-json",
-      "--skip-download",
-      "--no-playlist",
-      ...getYtDlpCookieArgs(),
-      candidate.webpageUrl,
-    ],
-    {
-      timeoutMs: YT_DLP_TIMEOUT_MS,
-    }
-  );
+async function loadVideoInfo(
+  candidate: SearchHit,
+  commandRunner: CommandRunner,
+  logger?: (message: string) => void
+): Promise<any | undefined> {
+  try {
+    const result = await commandRunner.run(
+      "yt-dlp",
+      [
+        "--dump-single-json",
+        "--skip-download",
+        "--no-playlist",
+        ...getYtDlpCookieArgs(),
+        candidate.webpageUrl,
+      ],
+      {
+        timeoutMs: YT_DLP_TIMEOUT_MS,
+      }
+    );
 
-  return JSON.parse(result.stdout) as any;
+    return JSON.parse(result.stdout) as any;
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger?.(`[probe] ${candidate.videoId} metadata unavailable via yt-dlp: ${message}`);
+    return undefined;
+  }
 }
 
 function pickJapaneseKindAndLanguage(
@@ -189,7 +199,7 @@ function pickJapaneseKindAndLanguage(
 export function createCaptionProber(options: CaptionProberOptions): CaptionProber {
   return {
     async probe(candidate: SearchHit): Promise<CaptionProbeResult> {
-      const info = await loadVideoInfo(candidate, options.commandRunner);
+      const info = await loadVideoInfo(candidate, options.commandRunner, options.logger);
       const durationSeconds = candidate.durationSeconds ?? Number(info?.duration);
       const { manualLanguage, autoLanguage, availableLanguages } = pickJapaneseKindAndLanguage(info);
 

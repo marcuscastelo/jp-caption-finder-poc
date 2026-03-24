@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import { equal, ok } from "node:assert/strict";
+import type { CommandRunner } from "../src/command-runner.js";
 import { createCaptionProber } from "../src/captions.js";
 import type { SearchHit } from "../src/types.js";
 import { createFixtureCommandRunner, readFixture } from "./helpers.js";
@@ -39,3 +40,27 @@ test("caption prober extracts manual/auto availability and transcript stats", as
   ok((probe.availableLanguages ?? []).includes("ja"));
 });
 
+test("caption prober keeps going when yt-dlp metadata lookup fails", async () => {
+  const runner: CommandRunner = {
+    async run(command, args) {
+      if (command !== "yt-dlp") {
+        throw new Error(`Unexpected command: ${command}`);
+      }
+
+      if (args.includes("--dump-single-json")) {
+        throw new Error("yt-dlp metadata failed");
+      }
+
+      throw new Error(`Unexpected yt-dlp args: ${args.join(" ")}`);
+    },
+  };
+
+  const prober = createCaptionProber({ commandRunner: runner });
+  const probe = await prober.probe(candidate);
+
+  equal(probe.hasJp, false);
+  equal(probe.hasManualJp, false);
+  equal(probe.hasAutoJp, false);
+  equal(probe.lines, 0);
+  equal(probe.durationSeconds, 120);
+});
