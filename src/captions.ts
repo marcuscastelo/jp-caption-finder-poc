@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { CaptionProbeResult, CaptionKind, SearchHit } from "./types.js";
 import type { CommandRunner } from "./command-runner.js";
 import { clamp, stripCaptionDecorations } from "./utils.js";
+import { getYtDlpCookieArgs } from "./yt-dlp.js";
 
 export interface CaptionProber {
   probe(candidate: SearchHit): Promise<CaptionProbeResult>;
@@ -125,6 +126,7 @@ async function downloadCaptionSample(
         "vtt",
         "--output",
         outputTemplate,
+        ...getYtDlpCookieArgs(),
         candidate.webpageUrl,
       ],
       {
@@ -151,7 +153,13 @@ async function downloadCaptionSample(
 async function loadVideoInfo(candidate: SearchHit, commandRunner: CommandRunner): Promise<any> {
   const result = await commandRunner.run(
     "yt-dlp",
-    ["--dump-single-json", "--skip-download", "--no-playlist", candidate.webpageUrl],
+    [
+      "--dump-single-json",
+      "--skip-download",
+      "--no-playlist",
+      ...getYtDlpCookieArgs(),
+      candidate.webpageUrl,
+    ],
     {
       timeoutMs: YT_DLP_TIMEOUT_MS,
     }

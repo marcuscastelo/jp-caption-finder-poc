@@ -3,6 +3,7 @@ import { formatDecimal, truncate } from "./utils.js";
 import { renderTable, type TableColumn } from "./render.js";
 import { createSpawnCommandRunner } from "./command-runner.js";
 import { runPipeline } from "./pipeline.js";
+import { loadEnvFile } from "./env.js";
 import { buildReviewDeck, collectReviewLabels } from "./review.js";
 import { buildEvaluationReport, computePrecisionAt10, computeTop10TypeMix } from "./eval.js";
 import {
@@ -40,6 +41,10 @@ Usage:
 Examples:
   jp-caption-finder --query "vlog 日本" --query "海外生活 日本人"
   jp-caption-finder --top-k 20 --max-videos 60
+
+Environment:
+  YOUTUBE_API_KEY=...
+  cookies.txt in the project root is picked up automatically, or set YTDLP_COOKIES_FILE=/path/to/cookies.txt
 `);
 }
 
@@ -201,6 +206,7 @@ function decorateForSnapshot(
 }
 
 async function main(): Promise<number> {
+  loadEnvFile();
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
     printUsage();

@@ -24,6 +24,11 @@ declare module "node:fs/promises" {
   export const writeFile: any;
 }
 
+declare module "node:fs" {
+  export const existsSync: any;
+  export const readFileSync: any;
+}
+
 declare module "node:path" {
   export const basename: any;
   export const dirname: any;
@@ -33,6 +38,7 @@ declare module "node:path" {
 }
 
 declare module "node:os" {
+  export const homedir: any;
   export const tmpdir: any;
 }
 

@@ -1,6 +1,7 @@
 import { parseIsoDuration } from "./utils.js";
 import type { CommandRunner } from "./command-runner.js";
 import type { SearchHit, SearchSource } from "./types.js";
+import { getYtDlpCookieArgs } from "./yt-dlp.js";
 
 export interface SearchProvider {
   search(
@@ -214,7 +215,13 @@ class YtDlpSearchProvider implements SearchProvider {
     const topK = Math.max(1, Math.floor(options.topK));
     const result = await this.commandRunner.run(
       "yt-dlp",
-      ["--flat-playlist", "--dump-single-json", "--skip-download", `ytsearch${topK}:${query}`],
+      [
+        "--flat-playlist",
+        "--dump-single-json",
+        "--skip-download",
+        ...getYtDlpCookieArgs(),
+        `ytsearch${topK}:${query}`,
+      ],
       { timeoutMs: 90_000 }
     );
 
