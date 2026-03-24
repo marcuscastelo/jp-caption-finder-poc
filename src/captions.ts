@@ -37,7 +37,47 @@ interface ParsedCaptionList {
   autoJapaneseLanguages: string[];
 }
 
+interface TranscriptCue {
+  startSeconds: number | null;
+  endSeconds: number | null;
+  text: string;
+}
+
+export interface TranscriptStats {
+  lines: number;
+  totalChars: number;
+  sample: string;
+  subtitleSegmentCount: number;
+  subtitleTimedSegmentCount: number;
+  subtitleAverageCharsPerSegment: number | null;
+  subtitleAverageSegmentDurationSeconds: number | null;
+  subtitleSegmentsPerMinute: number | null;
+  subtitleOralityScore: number | null;
+  subtitleReadabilityPenalty: number | null;
+  speechPlausibilityScore: number | null;
+  suspiciousReadOnly: boolean | null;
+}
+
 const YT_DLP_TIMEOUT_MS = 120_000;
+const ORAL_FILLER_TOKENS = [
+  "えっと",
+  "えーと",
+  "なんか",
+  "ちょっと",
+  "ほんと",
+  "ほんとう",
+  "ていうか",
+  "っていうか",
+  "あの",
+  "まあ",
+  "まぁ",
+  "その",
+  "じゃあ",
+  "って感じ",
+  "うん",
+];
+
+const ORAL_PUNCTUATION_PATTERN = /[〜…!?！？]/g;
 
 function isJapaneseLanguage(language: string): boolean {
   const normalized = language.trim().toLowerCase();
@@ -78,13 +118,135 @@ function extractLanguageCode(line: string): string | undefined {
   return match?.[1];
 }
 
-function parseTranscriptText(rawText: string): { lines: number; totalChars: number; sample: string } {
-  const cleanedLines: string[] = [];
+function countLiteralOccurrences(text: string, needle: string): number {
+  if (!needle) {
+    return 0;
+  }
+
+  let count = 0;
+  let index = 0;
+  while (true) {
+    const nextIndex = text.indexOf(needle, index);
+    if (nextIndex === -1) {
+      break;
+    }
+
+    count += 1;
+    index = nextIndex + needle.length;
+  }
+
+  return count;
+}
+
+function countPatternMatches(text: string, pattern: RegExp): number {
+  return text.match(pattern)?.length ?? 0;
+}
+
+function normalizeRange(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+
+  if (max <= min) {
+    return 0;
+  }
+
+  return clamp((value - min) / (max - min), 0, 1);
+}
+
+function parseVttTimestamp(value: string): number | null {
+  const match = value.trim().match(/^(?:(\d{1,2}):)?(\d{2}):(\d{2})([.,](\d{3}))?$/);
+  if (!match) {
+    return null;
+  }
+
+  const hours = Number(match[1] ?? 0);
+  const minutes = Number(match[2]);
+  const seconds = Number(match[3]);
+  const milliseconds = Number(match[5] ?? 0);
+
+  if (![hours, minutes, seconds, milliseconds].every((component) => Number.isFinite(component))) {
+    return null;
+  }
+
+  return hours * 3600 + minutes * 60 + seconds + milliseconds / 1000;
+}
+
+function parseTimingLine(line: string): { startSeconds: number | null; endSeconds: number | null } | null {
+  const match = line.match(/^(\S+)\s*-->\s*(\S+)/);
+  if (!match) {
+    return null;
+  }
+
+  const startSeconds = parseVttTimestamp(match[1]!);
+  const endSeconds = parseVttTimestamp(match[2]!);
+  if (startSeconds === null || endSeconds === null || endSeconds <= startSeconds) {
+    return null;
+  }
+
+  return { startSeconds, endSeconds };
+}
+
+function analyzeCueText(text: string): { oralityScore: number; readabilityPenalty: number } {
+  const charCount = text.length;
+  const oralMarkerCount = ORAL_FILLER_TOKENS.reduce((count, token) => count + countLiteralOccurrences(text, token), 0);
+  const punctuationHitCount = countPatternMatches(text, ORAL_PUNCTUATION_PATTERN);
+  const compactnessScore = clamp((24 - charCount) / 24, 0, 1);
+  const fillerScore = clamp(oralMarkerCount / 2, 0, 1);
+  const punctuationScore = clamp(punctuationHitCount / 2, 0, 1);
+  const fragmentScore = text.endsWith("。") ? 0 : 0.35;
+  const oralityScore = clamp(0.45 * fillerScore + 0.3 * punctuationScore + 0.25 * compactnessScore + fragmentScore, 0, 1);
+  const longCuePenalty = normalizeRange(charCount, 18, 44);
+  const sentenceCompletionPenalty = text.endsWith("。") ? 1 : 0;
+  const noOralMarkersPenalty = oralMarkerCount === 0 && punctuationHitCount === 0 && charCount >= 22 ? 1 : 0;
+  const readabilityPenalty = clamp(
+    0.5 * longCuePenalty + 0.35 * sentenceCompletionPenalty + 0.15 * noOralMarkersPenalty,
+    0,
+    1
+  );
+
+  return {
+    oralityScore,
+    readabilityPenalty,
+  };
+}
+
+export function parseTranscriptText(rawText: string, durationSeconds?: number): TranscriptStats {
   const rawLines = rawText.split(/\r?\n/);
+  const cleanedLines: string[] = [];
+  const cues: TranscriptCue[] = [];
+  let currentCue: { startSeconds: number | null; endSeconds: number | null; textLines: string[] } | null = null;
+
+  function finalizeCue(): void {
+    if (!currentCue) {
+      return;
+    }
+
+    const text = currentCue.textLines.join(" ").trim();
+    if (text.length > 0) {
+      cues.push({
+        startSeconds: currentCue.startSeconds,
+        endSeconds: currentCue.endSeconds,
+        text,
+      });
+    }
+
+    currentCue = null;
+  }
+
+  function startCue(startSeconds: number | null, endSeconds: number | null): void {
+    finalizeCue();
+    currentCue = {
+      startSeconds,
+      endSeconds,
+      textLines: [],
+    };
+  }
 
   for (const rawLine of rawLines) {
     const line = rawLine.trim();
     if (!line) {
+      finalizeCue();
       continue;
     }
 
@@ -94,10 +256,21 @@ function parseTranscriptText(rawText: string): { lines: number; totalChars: numb
       /^Language:/i.test(line) ||
       /^NOTE\b/i.test(line) ||
       /^STYLE\b/i.test(line) ||
-      /^REGION\b/i.test(line) ||
-      /^\d+$/.test(line) ||
-      /^\d{1,2}:\d{2}:\d{2}[.,]\d{3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[.,]\d{3}/.test(line)
+      /^REGION\b/i.test(line)
     ) {
+      continue;
+    }
+
+    if (/^\d+$/.test(line)) {
+      continue;
+    }
+
+    if (line.includes("-->")) {
+      const timing = parseTimingLine(line);
+      finalizeCue();
+      if (timing) {
+        startCue(timing.startSeconds, timing.endSeconds);
+      }
       continue;
     }
 
@@ -106,14 +279,128 @@ function parseTranscriptText(rawText: string): { lines: number; totalChars: numb
       continue;
     }
 
+    if (!currentCue) {
+      currentCue = {
+        startSeconds: null,
+        endSeconds: null,
+        textLines: [],
+      };
+    }
+
+    currentCue.textLines.push(cleaned);
     cleanedLines.push(cleaned);
   }
 
+  finalizeCue();
+
   const totalChars = cleanedLines.reduce((sum, line) => sum + line.length, 0);
+  const subtitleSegmentCount = cues.length;
+  const timedCues = cues.filter(
+    (cue) => cue.startSeconds !== null && cue.endSeconds !== null && cue.endSeconds > cue.startSeconds
+  );
+  const subtitleTimedSegmentCount = timedCues.length;
+  const averageCharsPerSegment = subtitleSegmentCount > 0 ? totalChars / subtitleSegmentCount : null;
+  const totalTimedSegmentDurationSeconds = timedCues.reduce((sum, cue) => {
+    if (cue.startSeconds === null || cue.endSeconds === null) {
+      return sum;
+    }
+
+    return sum + (cue.endSeconds - cue.startSeconds);
+  }, 0);
+  const subtitleAverageSegmentDurationSeconds =
+    subtitleTimedSegmentCount > 0 ? totalTimedSegmentDurationSeconds / subtitleTimedSegmentCount : null;
+  const subtitleSegmentsPerMinute =
+    subtitleSegmentCount > 0 && durationSeconds !== undefined && Number.isFinite(durationSeconds) && durationSeconds > 0
+      ? subtitleSegmentCount / (durationSeconds / 60)
+      : null;
+
+  const cueSignals = cues.map((cue) => analyzeCueText(cue.text));
+  const cueSignalCount = cueSignals.length;
+  const averageCueOralityScore =
+    cueSignalCount > 0 ? cueSignals.reduce((sum, signal) => sum + signal.oralityScore, 0) / cueSignalCount : null;
+  const averageCueReadabilityPenalty =
+    cueSignalCount > 0 ? cueSignals.reduce((sum, signal) => sum + signal.readabilityPenalty, 0) / cueSignalCount : null;
+
+  const compactnessScore =
+    averageCharsPerSegment !== null ? clamp((24 - averageCharsPerSegment) / 24, 0, 1) : null;
+  const slowPacePenalty =
+    subtitleAverageSegmentDurationSeconds !== null
+      ? normalizeRange(subtitleAverageSegmentDurationSeconds, 2.5, 7)
+      : null;
+  const paceScore =
+    subtitleAverageSegmentDurationSeconds !== null
+      ? clamp((4.5 - subtitleAverageSegmentDurationSeconds) / 4.5, 0, 1)
+      : null;
+  const churnScore =
+    subtitleSegmentsPerMinute !== null ? clamp((subtitleSegmentsPerMinute - 4) / 8, 0, 1) : null;
+
+  const subtitleOralityScore =
+    averageCueOralityScore !== null
+      ? clamp(
+          averageCueOralityScore * 0.55 +
+            (compactnessScore ?? 0) * 0.2 +
+            (churnScore ?? 0) * 0.15 +
+            (paceScore ?? 0) * 0.1,
+          0,
+          1
+        )
+      : null;
+  const subtitleReadabilityPenalty =
+    averageCueReadabilityPenalty !== null
+      ? clamp(
+          averageCueReadabilityPenalty * 0.55 +
+            (averageCharsPerSegment !== null ? clamp((averageCharsPerSegment - 18) / 18, 0, 1) * 0.25 : 0) +
+            (slowPacePenalty ?? 0) * 0.2,
+          0,
+          1
+        )
+      : null;
+  const speechPlausibilityScore =
+    subtitleOralityScore !== null
+      ? clamp(
+          subtitleOralityScore * 0.6 +
+            (subtitleReadabilityPenalty !== null ? (1 - subtitleReadabilityPenalty) * 0.25 : 0.25) +
+            (churnScore ?? 0) * 0.15,
+          0,
+          1
+        )
+      : null;
+
+  let suspiciousReadOnly: boolean | null = null;
+  if (cueSignalCount > 0) {
+    let suspicionPoints = 0;
+    if (averageCharsPerSegment !== null && averageCharsPerSegment >= 22) {
+      suspicionPoints += 1;
+    }
+    if (subtitleAverageSegmentDurationSeconds !== null && subtitleAverageSegmentDurationSeconds >= 4.5) {
+      suspicionPoints += 1;
+    }
+    if (subtitleOralityScore !== null && subtitleOralityScore <= 0.35) {
+      suspicionPoints += 1;
+    }
+    if (subtitleReadabilityPenalty !== null && subtitleReadabilityPenalty >= 0.6) {
+      suspicionPoints += 1;
+    }
+    if (speechPlausibilityScore !== null && speechPlausibilityScore <= 0.35) {
+      suspicionPoints += 1;
+    }
+
+    suspiciousReadOnly = suspicionPoints >= 3;
+  }
+
   return {
     lines: cleanedLines.length,
     totalChars,
     sample: cleanedLines.slice(0, 5).join(" | "),
+    subtitleSegmentCount,
+    subtitleTimedSegmentCount,
+    subtitleAverageCharsPerSegment: averageCharsPerSegment,
+    subtitleAverageSegmentDurationSeconds,
+    subtitleSegmentsPerMinute,
+    subtitleOralityScore,
+    subtitleReadabilityPenalty,
+    speechPlausibilityScore,
+    suspiciousReadOnly,
   };
 }
 
@@ -152,6 +439,15 @@ function buildEmptyProbe(
     averageCharsPerLine: null,
     speechDensity: null,
     secondsPerLine: null,
+    subtitleSegmentCount: null,
+    subtitleTimedSegmentCount: null,
+    subtitleAverageCharsPerSegment: null,
+    subtitleAverageSegmentDurationSeconds: null,
+    subtitleSegmentsPerMinute: null,
+    subtitleOralityScore: null,
+    subtitleReadabilityPenalty: null,
+    speechPlausibilityScore: null,
+    suspiciousReadOnly: null,
   };
 }
 
@@ -382,6 +678,15 @@ function formatCaptionDebugOutput(candidate: SearchHit, probe: CaptionProbeResul
     `hasJapaneseCaptions=${String(probe.hasJapaneseCaptions)}`,
     `japaneseCaptionKind=${probe.japaneseCaptionKind ?? "null"}`,
     `availableLanguages=[${probe.availableLanguages.join(",")}]`,
+    `subtitleSegmentCount=${probe.subtitleSegmentCount ?? "-"}`,
+    `subtitleTimedSegmentCount=${probe.subtitleTimedSegmentCount ?? "-"}`,
+    `subtitleAverageCharsPerSegment=${probe.subtitleAverageCharsPerSegment === null ? "-" : probe.subtitleAverageCharsPerSegment.toFixed(1)}`,
+    `subtitleAverageSegmentDurationSeconds=${probe.subtitleAverageSegmentDurationSeconds === null ? "-" : probe.subtitleAverageSegmentDurationSeconds.toFixed(1)}`,
+    `subtitleSegmentsPerMinute=${probe.subtitleSegmentsPerMinute === null ? "-" : probe.subtitleSegmentsPerMinute.toFixed(1)}`,
+    `subtitleOralityScore=${probe.subtitleOralityScore === null ? "-" : probe.subtitleOralityScore.toFixed(3)}`,
+    `subtitleReadabilityPenalty=${probe.subtitleReadabilityPenalty === null ? "-" : probe.subtitleReadabilityPenalty.toFixed(3)}`,
+    `speechPlausibilityScore=${probe.speechPlausibilityScore === null ? "-" : probe.speechPlausibilityScore.toFixed(3)}`,
+    `suspiciousReadOnly=${probe.suspiciousReadOnly === null ? "null" : String(probe.suspiciousReadOnly)}`,
   ].join("\n");
 }
 
@@ -453,7 +758,7 @@ export function createCaptionProber(options: CaptionProberOptions): CaptionProbe
         }
       }
 
-      const transcriptStats = transcriptText ? parseTranscriptText(transcriptText) : undefined;
+      const transcriptStats = transcriptText ? parseTranscriptText(transcriptText, durationSeconds) : undefined;
       const speechDensity =
         transcriptStats && durationSeconds && durationSeconds > 0 ? transcriptStats.lines / durationSeconds : null;
       const secondsPerLine =
@@ -487,6 +792,15 @@ export function createCaptionProber(options: CaptionProberOptions): CaptionProbe
         averageCharsPerLine,
         speechDensity,
         secondsPerLine,
+        subtitleSegmentCount: transcriptStats?.subtitleSegmentCount ?? null,
+        subtitleTimedSegmentCount: transcriptStats?.subtitleTimedSegmentCount ?? null,
+        subtitleAverageCharsPerSegment: transcriptStats?.subtitleAverageCharsPerSegment ?? null,
+        subtitleAverageSegmentDurationSeconds: transcriptStats?.subtitleAverageSegmentDurationSeconds ?? null,
+        subtitleSegmentsPerMinute: transcriptStats?.subtitleSegmentsPerMinute ?? null,
+        subtitleOralityScore: transcriptStats?.subtitleOralityScore ?? null,
+        subtitleReadabilityPenalty: transcriptStats?.subtitleReadabilityPenalty ?? null,
+        speechPlausibilityScore: transcriptStats?.speechPlausibilityScore ?? null,
+        suspiciousReadOnly: transcriptStats?.suspiciousReadOnly ?? null,
         transcriptSample: transcriptStats?.sample || undefined,
       };
 
@@ -500,6 +814,8 @@ export function createCaptionProber(options: CaptionProberOptions): CaptionProbe
           `kind=${probe.japaneseCaptionKind ?? "null"}`,
           `lines=${probe.lines ?? "-"}`,
           `density=${probe.speechDensity === null ? "-" : probe.speechDensity.toFixed(3)}`,
+          `plaus=${probe.speechPlausibilityScore === null ? "-" : probe.speechPlausibilityScore.toFixed(3)}`,
+          `suspicious=${probe.suspiciousReadOnly === null ? "null" : String(probe.suspiciousReadOnly)}`,
         ].join(" ")
       );
 

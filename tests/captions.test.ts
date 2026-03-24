@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import { equal, match, ok } from "node:assert/strict";
 import type { CommandRunner } from "../src/command-runner.js";
-import { createCaptionProber, parseListSubsOutput } from "../src/captions.js";
+import { createCaptionProber, parseListSubsOutput, parseTranscriptText } from "../src/captions.js";
 import type { SearchHit } from "../src/types.js";
 import { createFixtureCommandRunner, readFixture } from "./helpers.js";
 
@@ -67,8 +67,49 @@ test("caption prober extracts nullable caption features without collapsing unkno
   equal(probe.downloadedKind, "manual");
   equal(probe.lines, 3);
   equal(probe.totalChars !== null && probe.totalChars > 0, true);
+  equal(probe.subtitleSegmentCount, 3);
+  equal(probe.subtitleTimedSegmentCount, 3);
+  equal(probe.subtitleAverageSegmentDurationSeconds, 2);
+  equal(probe.subtitleSegmentsPerMinute, 1.5);
+  ok((probe.subtitleOralityScore ?? 0) > 0);
+  ok((probe.subtitleReadabilityPenalty ?? 0) >= 0);
+  ok((probe.speechPlausibilityScore ?? 0) > 0);
+  equal(probe.suspiciousReadOnly, false);
   ok((probe.speechDensity ?? 0) > 0);
   ok((probe.availableLanguages ?? []).includes("ja-JP"));
+});
+
+test("transcript parser extracts cue timing and falls back conservatively when timing is missing", async () => {
+  const parsed = parseTranscriptText(await readFixture("sample.vtt"), 120);
+
+  equal(parsed.lines, 3);
+  equal(parsed.subtitleSegmentCount, 3);
+  equal(parsed.subtitleTimedSegmentCount, 3);
+  equal(parsed.subtitleAverageSegmentDurationSeconds, 2);
+  equal(parsed.subtitleSegmentsPerMinute, 1.5);
+  ok((parsed.subtitleAverageCharsPerSegment ?? 0) > 0);
+  ok((parsed.subtitleOralityScore ?? 0) > 0);
+  ok((parsed.speechPlausibilityScore ?? 0) > 0);
+  equal(parsed.suspiciousReadOnly, false);
+
+  const fallback = parseTranscriptText(
+    `
+WEBVTT
+
+静かな午後、窓辺に落ちる光はゆっくりと色を変えていく。
+
+言葉にならない余白が、街の輪郭をやわらかくほどいていく。
+`,
+    120
+  );
+
+  equal(fallback.subtitleTimedSegmentCount, 0);
+  equal(fallback.subtitleAverageSegmentDurationSeconds, null);
+  ok((fallback.subtitleAverageCharsPerSegment ?? 0) > 0);
+  ok((fallback.subtitleOralityScore ?? 0) >= 0);
+  ok((fallback.subtitleReadabilityPenalty ?? 0) >= 0);
+  ok((fallback.speechPlausibilityScore ?? 0) >= 0);
+  equal(fallback.suspiciousReadOnly, true);
 });
 
 test("caption prober returns explicit absence when list-subs confirms no captions", async () => {

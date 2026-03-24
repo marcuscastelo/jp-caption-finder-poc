@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline/promises";
 import type { ReviewDeckEntry, ReviewLabel, ScoredVideo } from "./types.js";
+import { formatDecimal } from "./utils.js";
 
 function normalizeAnswer(value: string): string {
   return value.trim().toLowerCase();
@@ -75,6 +76,10 @@ function formatDeckFlags(video: ReviewDeckEntry): string {
   return flags.length > 0 ? flags.join(", ") : "-";
 }
 
+function formatNullableNumber(value: number | null, digits = 2): string {
+  return formatDecimal(value ?? undefined, digits);
+}
+
 export function formatReviewPrompt(video: ReviewDeckEntry, index: number, total: number): string {
   return [
     "",
@@ -83,6 +88,8 @@ export function formatReviewPrompt(video: ReviewDeckEntry, index: number, total:
     `Lists: ${formatDeckFlags(video)}`,
     `Type: ${video.contentType} | Probe: ${video.probe.status} | State: ${video.probe.captionState}`,
     `JP: ${String(video.probe.hasJapaneseCaptions)} | Manual: ${String(video.probe.manualJapaneseCaptions)} | Density: ${video.probe.speechDensity === null ? "-" : video.probe.speechDensity.toFixed(3)} | Avg chars: ${video.probe.averageCharsPerLine === null ? "-" : video.probe.averageCharsPerLine.toFixed(1)}`,
+    `Timing: Avg seg chars: ${formatNullableNumber(video.probe.subtitleAverageCharsPerSegment, 1)} | Avg seg s: ${formatNullableNumber(video.probe.subtitleAverageSegmentDurationSeconds, 1)} | Seg/min: ${formatNullableNumber(video.probe.subtitleSegmentsPerMinute, 1)}`,
+    `Plausibility: Orality: ${formatNullableNumber(video.probe.subtitleOralityScore, 3)} | Read pen: ${formatNullableNumber(video.probe.subtitleReadabilityPenalty, 3)} | Score: ${formatNullableNumber(video.probe.speechPlausibilityScore, 3)} | Suspicious: ${String(video.probe.suspiciousReadOnly)}`,
     "Label (GOOD/MID/BAD): ",
   ].join("\n");
 }

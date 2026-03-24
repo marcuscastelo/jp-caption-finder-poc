@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import { equal, ok } from "node:assert/strict";
+import { createCaptionProber } from "../src/captions.js";
 import {
   classifyContentType,
   isHardFilteredContentType,
@@ -7,6 +8,7 @@ import {
   scoreVideo,
 } from "../src/scoring.js";
 import type { CaptionProbeResult, SearchHit } from "../src/types.js";
+import { createFixtureCommandRunner, readFixture } from "./helpers.js";
 
 const baseCandidate: SearchHit = {
   videoId: "good",
@@ -35,6 +37,15 @@ const probe: CaptionProbeResult = {
   averageCharsPerLine: 6,
   speechDensity: 0.025,
   secondsPerLine: 40,
+  subtitleSegmentCount: 3,
+  subtitleTimedSegmentCount: 3,
+  subtitleAverageCharsPerSegment: 6,
+  subtitleAverageSegmentDurationSeconds: 2,
+  subtitleSegmentsPerMinute: 1.5,
+  subtitleOralityScore: 0.8,
+  subtitleReadabilityPenalty: 0.15,
+  speechPlausibilityScore: 0.78,
+  suspiciousReadOnly: false,
   transcriptSample: "今日は東京に行きます。",
 };
 
@@ -108,6 +119,15 @@ test("hard filters remove learning and music, while type penalties still hold ba
       averageCharsPerLine: null,
       speechDensity: null,
       secondsPerLine: null,
+      subtitleSegmentCount: null,
+      subtitleTimedSegmentCount: null,
+      subtitleAverageCharsPerSegment: null,
+      subtitleAverageSegmentDurationSeconds: null,
+      subtitleSegmentsPerMinute: null,
+      subtitleOralityScore: null,
+      subtitleReadabilityPenalty: null,
+      speechPlausibilityScore: null,
+      suspiciousReadOnly: null,
     }
   );
 
@@ -121,4 +141,43 @@ test("hard filters remove learning and music, while type penalties still hold ba
   ok(isHardFilteredContentType(music.contentType));
   equal(unknownCaptionProbe.avgCharsNormalized, null);
   ok(unknownCaptionProbe.score < routine.score);
+});
+
+test("spoken captions outrank editorial read-only captions and the latter are flagged suspicious", async () => {
+  const listSubsOutput = `
+[info] Available subtitles for abc123:
+Language Name                    Formats
+ja       Japanese                vtt, ttml
+`;
+
+  const spokenRunner = createFixtureCommandRunner({
+    searchJson: "{}",
+    listSubsOutput,
+    transcriptText: await readFixture("sample.vtt"),
+  });
+
+  const editorialRunner = createFixtureCommandRunner({
+    searchJson: "{}",
+    listSubsOutput,
+    transcriptText: await readFixture("read-only.vtt"),
+  });
+
+  const spokenProbe = await createCaptionProber({ commandRunner: spokenRunner }).probe({
+    ...baseCandidate,
+    videoId: "spoken",
+    durationSeconds: 120,
+  });
+  const editorialProbe = await createCaptionProber({ commandRunner: editorialRunner }).probe({
+    ...baseCandidate,
+    videoId: "editorial",
+    durationSeconds: 120,
+  });
+
+  const spoken = scoreVideo({ ...baseCandidate, videoId: "spoken" }, spokenProbe);
+  const editorial = scoreVideo({ ...baseCandidate, videoId: "editorial" }, editorialProbe);
+
+  ok((spoken.probe.speechPlausibilityScore ?? 0) > (editorial.probe.speechPlausibilityScore ?? 0));
+  ok(spoken.score > editorial.score);
+  equal(spoken.probe.suspiciousReadOnly, false);
+  equal(editorial.probe.suspiciousReadOnly, true);
 });

@@ -176,6 +176,26 @@ function createVideoTableColumns(): TableColumn<DisplayVideo>[] {
       value: (video) => formatDecimal(video.probe.averageCharsPerLine ?? undefined, 1),
     },
     {
+      header: "seg_s",
+      value: (video) => formatDecimal(video.probe.subtitleAverageSegmentDurationSeconds ?? undefined, 1),
+    },
+    {
+      header: "orality",
+      value: (video) => formatDecimal(video.probe.subtitleOralityScore ?? undefined, 3),
+    },
+    {
+      header: "read_pen",
+      value: (video) => formatDecimal(video.probe.subtitleReadabilityPenalty ?? undefined, 3),
+    },
+    {
+      header: "plaus",
+      value: (video) => formatDecimal(video.probe.speechPlausibilityScore ?? undefined, 3),
+    },
+    {
+      header: "suspect",
+      value: (video) => formatNullableFlag(video.probe.suspiciousReadOnly),
+    },
+    {
       header: "score",
       value: (video) => formatDecimal(video.score, 2),
       align: "right",
@@ -316,6 +336,9 @@ async function main(): Promise<number> {
   );
   console.log(
     `Caption states: non_japanese=${result.probeStats.captionsNonJapaneseCount}, no_captions=${result.probeStats.noCaptionsCount}, unknown=${result.probeStats.captionsUnknownCount}`
+  );
+  console.log(
+    `Read-only suspicious: ${result.scoredVideos.filter((video) => video.probe.suspiciousReadOnly === true).length}/${result.scoredVideos.length}`
   );
   console.log(`Hard-filtered: ${result.filteredOutCount}/${result.candidates.length}`);
 

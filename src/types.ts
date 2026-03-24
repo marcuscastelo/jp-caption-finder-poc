@@ -61,6 +61,15 @@ export interface CaptionProbeResult {
   averageCharsPerLine: number | null;
   speechDensity: number | null;
   secondsPerLine: number | null;
+  subtitleSegmentCount: number | null;
+  subtitleTimedSegmentCount: number | null;
+  subtitleAverageCharsPerSegment: number | null;
+  subtitleAverageSegmentDurationSeconds: number | null;
+  subtitleSegmentsPerMinute: number | null;
+  subtitleOralityScore: number | null;
+  subtitleReadabilityPenalty: number | null;
+  speechPlausibilityScore: number | null;
+  suspiciousReadOnly: boolean | null;
   transcriptSample?: string;
 }
 
@@ -145,6 +154,15 @@ export interface StoredReviewLabel {
     captionState: CaptionState;
     density: number | null;
     avgChars: number | null;
+    subtitleSegmentCount: number | null;
+    subtitleTimedSegmentCount: number | null;
+    subtitleAverageCharsPerSegment: number | null;
+    subtitleAverageSegmentDurationSeconds: number | null;
+    subtitleSegmentsPerMinute: number | null;
+    subtitleOralityScore: number | null;
+    subtitleReadabilityPenalty: number | null;
+    speechPlausibilityScore: number | null;
+    suspiciousReadOnly: boolean | null;
     contentType: ContentType;
   };
 }

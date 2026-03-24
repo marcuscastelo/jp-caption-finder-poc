@@ -103,6 +103,19 @@ function compareNullableNumberDesc(a: number | null, b: number | null): number {
   return b - a;
 }
 
+function compareNullableNumberAsc(a: number | null, b: number | null): number {
+  if (a === b) {
+    return 0;
+  }
+  if (a === null) {
+    return 1;
+  }
+  if (b === null) {
+    return -1;
+  }
+  return a - b;
+}
+
 function contentTypeScore(contentType: ContentType): number {
   switch (contentType) {
     case "narrative_personal":
@@ -214,6 +227,18 @@ export function scoreVideo(candidate: SearchHit, probe: CaptionProbeResult): Sco
   if (avgCharsNormalized !== null) {
     score += avgCharsNormalized * 1.5;
   }
+  if (probe.subtitleOralityScore !== null) {
+    score += probe.subtitleOralityScore * 0.75;
+  }
+  if (probe.subtitleReadabilityPenalty !== null) {
+    score -= probe.subtitleReadabilityPenalty * 1.25;
+  }
+  if (probe.speechPlausibilityScore !== null) {
+    score += probe.speechPlausibilityScore * 3.5;
+  }
+  if (probe.suspiciousReadOnly === true) {
+    score -= 1.5;
+  }
 
   return {
     ...candidate,
@@ -242,6 +267,30 @@ export function compareByFullSystem(a: ScoredVideo, b: ScoredVideo): number {
 
   if (b.probe.manualJapaneseCaptions !== a.probe.manualJapaneseCaptions) {
     return Number(b.probe.manualJapaneseCaptions === true) - Number(a.probe.manualJapaneseCaptions === true);
+  }
+
+  const plausibilityDifference = compareNullableNumberDesc(a.probe.speechPlausibilityScore, b.probe.speechPlausibilityScore);
+  if (plausibilityDifference !== 0) {
+    return plausibilityDifference;
+  }
+
+  const oralityDifference = compareNullableNumberDesc(a.probe.subtitleOralityScore, b.probe.subtitleOralityScore);
+  if (oralityDifference !== 0) {
+    return oralityDifference;
+  }
+
+  const readabilityDifference = compareNullableNumberAsc(
+    a.probe.subtitleReadabilityPenalty,
+    b.probe.subtitleReadabilityPenalty
+  );
+  if (readabilityDifference !== 0) {
+    return readabilityDifference;
+  }
+
+  if (a.probe.suspiciousReadOnly !== b.probe.suspiciousReadOnly) {
+    const aSuspicious = a.probe.suspiciousReadOnly === true ? 1 : 0;
+    const bSuspicious = b.probe.suspiciousReadOnly === true ? 1 : 0;
+    return aSuspicious - bSuspicious;
   }
 
   const avgCharsDifference = compareNullableNumberDesc(a.avgCharsNormalized, b.avgCharsNormalized);

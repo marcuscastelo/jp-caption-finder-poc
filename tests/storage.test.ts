@@ -1,4 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -38,6 +38,15 @@ function makeDeckEntry(videoId: string): ReviewDeckEntry {
       averageCharsPerLine: 6,
       speechDensity: 0.025,
       secondsPerLine: 40,
+      subtitleSegmentCount: 3,
+      subtitleTimedSegmentCount: 3,
+      subtitleAverageCharsPerSegment: 6,
+      subtitleAverageSegmentDurationSeconds: 2,
+      subtitleSegmentsPerMinute: 1.5,
+      subtitleOralityScore: 0.8,
+      subtitleReadabilityPenalty: 0.15,
+      speechPlausibilityScore: 0.78,
+      suspiciousReadOnly: false,
     },
     score: 5,
     contentType: "narrative_personal",
@@ -63,6 +72,9 @@ test("dataset persistence reuses labels by video id", async () => {
 
   equal(labels.get("abc123"), "GOOD");
   equal(reloaded.labelsByVideoId.abc123?.features.contentType, "narrative_personal");
+  equal(reloaded.labelsByVideoId.abc123?.features.subtitleSegmentCount, 3);
+  equal(reloaded.labelsByVideoId.abc123?.features.speechPlausibilityScore, 0.78);
+  equal(reloaded.labelsByVideoId.abc123?.features.suspiciousReadOnly, false);
 });
 
 test("run snapshots are written under the target directory", async () => {
@@ -147,4 +159,11 @@ test("run snapshots are written under the target directory", async () => {
   );
 
   ok(snapshotPath.startsWith(tempDir));
+
+  const snapshot = JSON.parse(await readFile(snapshotPath, "utf8")) as {
+    rawTop10: Array<ReviewDeckEntry>;
+    reviewDeck: Array<ReviewDeckEntry>;
+  };
+  equal(snapshot.rawTop10[0]?.probe.subtitleSegmentCount, 3);
+  equal(snapshot.reviewDeck[0]?.probe.speechPlausibilityScore, 0.78);
 });
