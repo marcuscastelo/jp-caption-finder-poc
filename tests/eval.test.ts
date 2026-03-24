@@ -1,9 +1,9 @@
 import { test } from "node:test";
-import { equal } from "node:assert/strict";
-import { buildEvaluationReport, computePrecisionAt10 } from "../src/eval.js";
+import { deepEqual, equal, ok } from "node:assert/strict";
+import { buildEvaluationReport, computePrecisionAt10, computeTop10TypeMix } from "../src/eval.js";
 import type { ReviewLabel, ScoredVideo } from "../src/types.js";
 
-function makeVideo(videoId: string): ScoredVideo {
+function makeVideo(videoId: string, contentType: ScoredVideo["contentType"] = "vlog_personal"): ScoredVideo {
   return {
     videoId,
     title: videoId,
@@ -27,12 +27,13 @@ function makeVideo(videoId: string): ScoredVideo {
       secondsPerLine: 40,
     },
     score: 5,
-    hasNoiseTitle: false,
-    hasLearnerTitle: false,
+    contentType,
+    isHardFiltered: false,
+    avgCharsNormalized: 0,
   };
 }
 
-test("precision@10 counts GOOD labels only", () => {
+test("precision@10 counts GOOD labels only and tracks label coverage", () => {
   const ranking = [makeVideo("v1"), makeVideo("v2"), makeVideo("v3")];
   const labels = new Map<string, ReviewLabel>([
     ["v1", "GOOD"],
@@ -46,27 +47,71 @@ test("precision@10 counts GOOD labels only", () => {
   equal(metric.labeledGood, 1);
   equal(metric.labeledMid, 1);
   equal(metric.labeledBad, 1);
+  equal(metric.labeledCount, 3);
+  equal(metric.falsePositiveRate, 1 / 3);
 });
 
-test("evaluation report passes when heuristic beats baseline and captions are stable", () => {
+test("top10 type mix counts the full system distribution", () => {
+  const mix = computeTop10TypeMix([
+    makeVideo("v1", "thinking_narrative"),
+    makeVideo("v2", "thinking_narrative"),
+    makeVideo("v3", "vlog_personal"),
+  ]);
+
+  deepEqual(mix, {
+    vlog_personal: 1,
+    thinking_narrative: 2,
+    travel_aesthetic: 0,
+    learning: 0,
+    music: 0,
+    unknown: 0,
+  });
+});
+
+test("evaluation report passes when full system beats both baselines and hits target", () => {
   const report = buildEvaluationReport({
-    heuristic: {
+    raw: {
+      precisionAt10: 0.1,
+      labeledGood: 1,
+      labeledMid: 1,
+      labeledBad: 8,
+      evaluatedCount: 10,
+      labeledCount: 10,
+      falsePositiveRate: 0.8,
+    },
+    filtered: {
+      precisionAt10: 0.4,
+      labeledGood: 4,
+      labeledMid: 3,
+      labeledBad: 3,
+      evaluatedCount: 10,
+      labeledCount: 10,
+      falsePositiveRate: 0.3,
+    },
+    full: {
       precisionAt10: 0.6,
       labeledGood: 6,
       labeledMid: 2,
       labeledBad: 2,
       evaluatedCount: 10,
-    },
-    baseline: {
-      precisionAt10: 0.2,
-      labeledGood: 2,
-      labeledMid: 3,
-      labeledBad: 5,
-      evaluatedCount: 10,
+      labeledCount: 10,
+      falsePositiveRate: 0.2,
     },
     captionDetectionRate: 0.85,
+    removalRate: 0.3,
+    top10TypeMix: {
+      vlog_personal: 4,
+      thinking_narrative: 3,
+      travel_aesthetic: 1,
+      learning: 0,
+      music: 0,
+      unknown: 2,
+    },
   });
 
   equal(report.pass, true);
+  ok(Math.abs(report.deltaFilter - 0.3) < 1e-9);
+  ok(Math.abs(report.deltaRanking - 0.2) < 1e-9);
+  ok(Math.abs(report.deltaTotal - 0.5) < 1e-9);
+  equal(report.falsePositiveRate, 0.2);
 });
-

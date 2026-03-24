@@ -32,6 +32,10 @@ declare module "node:path" {
   export const resolve: any;
 }
 
+declare module "node:os" {
+  export const tmpdir: any;
+}
+
 declare module "node:readline/promises" {
   export const createInterface: any;
 }

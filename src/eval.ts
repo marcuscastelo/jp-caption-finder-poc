@@ -1,4 +1,21 @@
-import type { EvaluationMetric, EvaluationReport, ReviewLabel, ScoredVideo } from "./types.js";
+import type {
+  ContentType,
+  EvaluationMetric,
+  EvaluationReport,
+  ReviewLabel,
+  ScoredVideo,
+} from "./types.js";
+
+function createEmptyTypeMix(): Record<ContentType, number> {
+  return {
+    vlog_personal: 0,
+    thinking_narrative: 0,
+    travel_aesthetic: 0,
+    learning: 0,
+    music: 0,
+    unknown: 0,
+  };
+}
 
 export function computePrecisionAt10(
   ranking: ScoredVideo[],
@@ -10,9 +27,15 @@ export function computePrecisionAt10(
   let labeledGood = 0;
   let labeledMid = 0;
   let labeledBad = 0;
+  let labeledCount = 0;
 
   for (const video of top) {
     const label = labels.get(video.videoId);
+    if (!label) {
+      continue;
+    }
+
+    labeledCount += 1;
     if (label === "GOOD") {
       labeledGood += 1;
     } else if (label === "MID") {
@@ -28,28 +51,54 @@ export function computePrecisionAt10(
     labeledMid,
     labeledBad,
     evaluatedCount,
+    labeledCount,
+    falsePositiveRate: evaluatedCount > 0 ? labeledBad / evaluatedCount : 0,
   };
 }
 
+export function computeTop10TypeMix(ranking: ScoredVideo[]): Record<ContentType, number> {
+  const mix = createEmptyTypeMix();
+
+  for (const video of ranking.slice(0, 10)) {
+    mix[video.contentType] += 1;
+  }
+
+  return mix;
+}
+
 export function buildEvaluationReport(options: {
-  heuristic: EvaluationMetric;
-  baseline: EvaluationMetric;
+  raw: EvaluationMetric;
+  filtered: EvaluationMetric;
+  full: EvaluationMetric;
   captionDetectionRate: number;
+  removalRate: number;
+  top10TypeMix: Record<ContentType, number>;
 }): EvaluationReport {
+  const deltaFilter = options.filtered.precisionAt10 - options.raw.precisionAt10;
+  const deltaRanking = options.full.precisionAt10 - options.filtered.precisionAt10;
+  const deltaTotal = options.full.precisionAt10 - options.raw.precisionAt10;
+
   const pass =
-    options.captionDetectionRate >= 0.8 &&
-    options.heuristic.precisionAt10 > options.baseline.precisionAt10;
+    options.full.precisionAt10 >= 0.6 &&
+    options.filtered.precisionAt10 > options.raw.precisionAt10 &&
+    options.full.precisionAt10 >= options.filtered.precisionAt10;
 
   const verdict = pass
-    ? "GO: the heuristic ranking beats baseline and caption detection is stable enough."
-    : "NO-GO: one or more kill criteria still look weak.";
+    ? "GO: full system reached the target precision and improved over raw + filtered baselines."
+    : "NO-GO: ranking or filtering still is not strong enough to hit the v2 target.";
 
   return {
-    heuristic: options.heuristic,
-    baseline: options.baseline,
+    raw: options.raw,
+    filtered: options.filtered,
+    full: options.full,
+    deltaFilter,
+    deltaRanking,
+    deltaTotal,
     captionDetectionRate: options.captionDetectionRate,
+    removalRate: options.removalRate,
+    falsePositiveRate: options.full.labeledCount > 0 ? options.full.falsePositiveRate : undefined,
+    top10TypeMix: options.top10TypeMix,
     pass,
     verdict,
   };
 }
-

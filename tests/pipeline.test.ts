@@ -6,7 +6,7 @@ import type { SearchProvider } from "../src/search.js";
 import type { CaptionProberLike } from "../src/pipeline.js";
 import { createFixtureCommandRunner, readFixture } from "./helpers.js";
 
-test("pipeline deduplicates candidates and sorts heuristic ranking ahead of baseline", async () => {
+test("pipeline builds raw, filtered and full rankings with hard filters applied", async () => {
   const searchResults: SearchHit[] = [
     {
       videoId: "good",
@@ -20,10 +20,10 @@ test("pipeline deduplicates candidates and sorts heuristic ranking ahead of base
       source: "yt-dlp",
     },
     {
-      videoId: "noise",
-      title: "歌ってみた cover",
-      channelTitle: "Music",
-      webpageUrl: "https://www.youtube.com/watch?v=noise",
+      videoId: "learning",
+      title: "Japanese Listening Practice",
+      channelTitle: "Teacher",
+      webpageUrl: "https://www.youtube.com/watch?v=learning",
       query: "vlog 日本",
       queryIndex: 0,
       searchRank: 1,
@@ -46,7 +46,6 @@ test("pipeline deduplicates candidates and sorts heuristic ranking ahead of base
   const searchProvider: SearchProvider = {
     async search(query, options) {
       void query;
-      void options;
       return searchResults.filter((item) => item.queryIndex === options.queryIndex);
     },
   };
@@ -62,29 +61,29 @@ test("pipeline deduplicates candidates and sorts heuristic ranking ahead of base
           downloadedLanguage: "ja",
           downloadedKind: "manual",
           durationSeconds: 120,
-          lines: 3,
-          totalChars: 18,
-          averageCharsPerLine: 6,
-          speechDensity: 0.025,
-          secondsPerLine: 40,
+          lines: 6,
+          totalChars: 72,
+          averageCharsPerLine: 12,
+          speechDensity: 0.05,
+          secondsPerLine: 20,
           transcriptSample: "今日は東京に行きます。",
         };
       }
 
       return {
         hasJp: true,
-        hasManualJp: false,
-        hasAutoJp: true,
+        hasManualJp: true,
+        hasAutoJp: false,
         availableLanguages: ["ja"],
         downloadedLanguage: "ja",
-        downloadedKind: "auto",
+        downloadedKind: "manual",
         durationSeconds: 180,
-        lines: 1,
-        totalChars: 4,
-        averageCharsPerLine: 4,
-        speechDensity: 0.006,
-        secondsPerLine: 180,
-        transcriptSample: "歌詞",
+        lines: 3,
+        totalChars: 18,
+        averageCharsPerLine: 6,
+        speechDensity: 0.016,
+        secondsPerLine: 60,
+        transcriptSample: "練習です",
       };
     },
   };
@@ -105,8 +104,10 @@ test("pipeline deduplicates candidates and sorts heuristic ranking ahead of base
   });
 
   equal(result.candidates.length, 2);
-  equal(result.heuristicRanking[0]?.videoId, "good");
-  equal(result.baselineRanking[0]?.videoId, "good");
+  equal(result.rawBaselineRanking[0]?.videoId, "good");
+  equal(result.rawBaselineRanking[1]?.videoId, "learning");
+  equal(result.filteredBaselineRanking.length, 1);
+  equal(result.fullSystemRanking[0]?.videoId, "good");
+  equal(result.filteredOutCount, 1);
   ok(result.probeStats.hasJp >= 2);
 });
-

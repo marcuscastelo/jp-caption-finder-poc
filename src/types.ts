@@ -4,6 +4,14 @@ export type CaptionKind = "manual" | "auto" | "mixed" | "unknown";
 
 export type SearchSource = "youtube-api" | "yt-dlp";
 
+export type ContentType =
+  | "vlog_personal"
+  | "thinking_narrative"
+  | "travel_aesthetic"
+  | "learning"
+  | "music"
+  | "unknown";
+
 export interface SearchHit {
   videoId: string;
   title: string;
@@ -43,8 +51,10 @@ export interface CaptionProbeResult {
 export interface ScoredVideo extends SearchHit {
   probe: CaptionProbeResult;
   score: number;
-  hasNoiseTitle: boolean;
-  hasLearnerTitle: boolean;
+  contentType: ContentType;
+  isHardFiltered: boolean;
+  hardFilterReason?: "learning" | "music";
+  avgCharsNormalized: number;
 }
 
 export interface PipelineResult {
@@ -53,14 +63,16 @@ export interface PipelineResult {
   maxVideos: number;
   candidates: SearchHit[];
   scoredVideos: ScoredVideo[];
-  heuristicRanking: ScoredVideo[];
-  baselineRanking: ScoredVideo[];
+  rawBaselineRanking: ScoredVideo[];
+  filteredBaselineRanking: ScoredVideo[];
+  fullSystemRanking: ScoredVideo[];
   probeStats: {
     total: number;
     hasJp: number;
     manualJp: number;
     autoJp: number;
   };
+  filteredOutCount: number;
 }
 
 export interface EvaluationMetric {
@@ -69,12 +81,47 @@ export interface EvaluationMetric {
   labeledMid: number;
   labeledBad: number;
   evaluatedCount: number;
+  labeledCount: number;
+  falsePositiveRate: number;
 }
 
 export interface EvaluationReport {
-  heuristic: EvaluationMetric;
-  baseline: EvaluationMetric;
+  raw: EvaluationMetric;
+  filtered: EvaluationMetric;
+  full: EvaluationMetric;
+  deltaFilter: number;
+  deltaRanking: number;
+  deltaTotal: number;
   captionDetectionRate: number;
+  removalRate: number;
+  falsePositiveRate?: number;
+  top10TypeMix: Record<ContentType, number>;
   pass: boolean;
   verdict: string;
+}
+
+export interface ReviewDeckEntry extends ScoredVideo {
+  inRawTop10: boolean;
+  inFilteredTop10: boolean;
+  inFullTop10: boolean;
+}
+
+export interface StoredReviewLabel {
+  videoId: string;
+  title: string;
+  webpageUrl: string;
+  label: ReviewLabel;
+  updatedAt: string;
+  features: {
+    hasJp: boolean;
+    manual: boolean;
+    density: number;
+    avgChars: number;
+    contentType: ContentType;
+  };
+}
+
+export interface ReviewDataset {
+  version: 2;
+  labelsByVideoId: Record<string, StoredReviewLabel>;
 }

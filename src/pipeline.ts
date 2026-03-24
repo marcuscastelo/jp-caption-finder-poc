@@ -1,6 +1,6 @@
 import { createCaptionProber } from "./captions.js";
 import type { CaptionProbeResult, PipelineResult, ScoredVideo, SearchHit } from "./types.js";
-import { compareByBaseline, compareByHeuristic, scoreVideo } from "./scoring.js";
+import { compareByBaseline, compareByFullSystem, scoreVideo } from "./scoring.js";
 import { mapLimit } from "./utils.js";
 import { createSearchProvider, type SearchProvider } from "./search.js";
 import type { CommandRunner } from "./command-runner.js";
@@ -92,9 +92,13 @@ export async function runPipeline(options: PipelineOptions): Promise<PipelineRes
   );
   options.logger?.(`[probe] completed ${scoredVideos.length}/${searchHits.length} videos`);
 
-  const heuristicRanking = [...scoredVideos].sort(compareByHeuristic);
-  const baselineRanking = [...scoredVideos].sort(compareByBaseline);
-  options.logger?.("[rank] heuristic and baseline rankings ready");
+  const rawBaselineRanking = [...scoredVideos].sort(compareByBaseline);
+  const filteredBaselineRanking = rawBaselineRanking.filter((video) => !video.isHardFiltered);
+  const fullSystemRanking = [...filteredBaselineRanking].sort(compareByFullSystem);
+  const filteredOutCount = scoredVideos.filter((video) => video.isHardFiltered).length;
+  options.logger?.(
+    `[rank] raw=${rawBaselineRanking.length} filtered=${filteredBaselineRanking.length} full=${fullSystemRanking.length} filtered_out=${filteredOutCount}`
+  );
 
   const probeStats = scoredVideos.reduce(
     (acc, video) => {
@@ -119,8 +123,10 @@ export async function runPipeline(options: PipelineOptions): Promise<PipelineRes
     maxVideos: options.maxVideos,
     candidates: searchHits,
     scoredVideos,
-    heuristicRanking,
-    baselineRanking,
+    rawBaselineRanking,
+    filteredBaselineRanking,
+    fullSystemRanking,
     probeStats,
+    filteredOutCount,
   };
 }

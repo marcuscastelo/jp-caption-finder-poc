@@ -1,8 +1,30 @@
 import { createInterface } from "node:readline/promises";
-import type { ReviewLabel, ScoredVideo } from "./types.js";
+import type { ReviewDeckEntry, ReviewLabel, ScoredVideo } from "./types.js";
 
 function normalizeAnswer(value: string): string {
   return value.trim().toLowerCase();
+}
+
+function markDeckMembership(
+  deckById: Map<string, ReviewDeckEntry>,
+  videos: ScoredVideo[],
+  key: "inRawTop10" | "inFilteredTop10" | "inFullTop10"
+): void {
+  for (const video of videos) {
+    const existing = deckById.get(video.videoId);
+    if (existing) {
+      existing[key] = true;
+      continue;
+    }
+
+    deckById.set(video.videoId, {
+      ...video,
+      inRawTop10: false,
+      inFilteredTop10: false,
+      inFullTop10: false,
+      [key]: true,
+    });
+  }
 }
 
 export function parseReviewLabel(answer: string): ReviewLabel | undefined {
@@ -25,39 +47,62 @@ export function parseReviewLabel(answer: string): ReviewLabel | undefined {
 }
 
 export function buildReviewDeck(
-  heuristicRanking: ScoredVideo[],
-  baselineRanking: ScoredVideo[],
+  rawBaselineRanking: ScoredVideo[],
+  filteredBaselineRanking: ScoredVideo[],
+  fullSystemRanking: ScoredVideo[],
   size = 10
-): ScoredVideo[] {
-  const seen = new Set<string>();
-  const deck: ScoredVideo[] = [];
+): ReviewDeckEntry[] {
+  const deckById = new Map<string, ReviewDeckEntry>();
 
-  for (const video of [...heuristicRanking.slice(0, size), ...baselineRanking.slice(0, size)]) {
-    if (seen.has(video.videoId)) {
-      continue;
-    }
+  markDeckMembership(deckById, rawBaselineRanking.slice(0, size), "inRawTop10");
+  markDeckMembership(deckById, filteredBaselineRanking.slice(0, size), "inFilteredTop10");
+  markDeckMembership(deckById, fullSystemRanking.slice(0, size), "inFullTop10");
 
-    seen.add(video.videoId);
-    deck.push(video);
+  return Array.from(deckById.values());
+}
+
+function formatDeckFlags(video: ReviewDeckEntry): string {
+  const flags: string[] = [];
+  if (video.inRawTop10) {
+    flags.push("raw");
   }
-
-  return deck;
+  if (video.inFilteredTop10) {
+    flags.push("filtered");
+  }
+  if (video.inFullTop10) {
+    flags.push("full");
+  }
+  return flags.length > 0 ? flags.join(", ") : "-";
 }
 
-export function formatReviewPrompt(video: ScoredVideo, index: number, total: number): string {
-  return `\n[${index + 1}/${total}] ${video.title}\n${video.webpageUrl}\nLabel (GOOD/MID/BAD): `;
+export function formatReviewPrompt(video: ReviewDeckEntry, index: number, total: number): string {
+  return [
+    "",
+    `[${index + 1}/${total}] ${video.title}`,
+    video.webpageUrl,
+    `Lists: ${formatDeckFlags(video)}`,
+    `Type: ${video.contentType} | JP: ${video.probe.hasJp ? "yes" : "no"} | Manual: ${video.probe.hasManualJp ? "yes" : "no"} | Density: ${video.probe.speechDensity.toFixed(3)} | Avg chars: ${video.probe.averageCharsPerLine.toFixed(1)}`,
+    "Label (GOOD/MID/BAD): ",
+  ].join("\n");
 }
 
-export async function collectReviewLabels(deck: ScoredVideo[]): Promise<Map<string, ReviewLabel>> {
+export async function collectReviewLabels(
+  deck: ReviewDeckEntry[],
+  existingLabels: Map<string, ReviewLabel> = new Map<string, ReviewLabel>()
+): Promise<Map<string, ReviewLabel>> {
   const rl = createInterface({
     input: process.stdin,
     output: process.stdout,
   });
 
   try {
-    const labels = new Map<string, ReviewLabel>();
+    const labels = new Map(existingLabels);
     for (let index = 0; index < deck.length; index += 1) {
       const video = deck[index]!;
+      if (labels.has(video.videoId)) {
+        continue;
+      }
+
       while (true) {
         const answer = await rl.question(formatReviewPrompt(video, index, deck.length));
         const label = parseReviewLabel(answer);

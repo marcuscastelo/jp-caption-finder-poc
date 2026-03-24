@@ -1,11 +1,17 @@
-import type { ScoredVideo } from "./types.js";
-import { formatDecimal, formatDuration, truncate } from "./utils.js";
+import type { ReviewDeckEntry, ReviewLabel, ScoredVideo } from "./types.js";
+import { formatDecimal, truncate } from "./utils.js";
 import { renderTable, type TableColumn } from "./render.js";
 import { createSpawnCommandRunner } from "./command-runner.js";
 import { runPipeline } from "./pipeline.js";
 import { buildReviewDeck, collectReviewLabels } from "./review.js";
-import { computePrecisionAt10, buildEvaluationReport } from "./eval.js";
-import type { ReviewLabel } from "./types.js";
+import { buildEvaluationReport, computePrecisionAt10, computeTop10TypeMix } from "./eval.js";
+import {
+  labelsFromDataset,
+  loadReviewDataset,
+  mergeDatasetLabels,
+  saveReviewDataset,
+  saveRunSnapshot,
+} from "./storage.js";
 
 interface ParsedArgs {
   queries: string[];
@@ -100,7 +106,7 @@ function parseArgs(argv: string[]): ParsedArgs {
   };
 }
 
-function formatLabel(video: ScoredVideo): string {
+function formatManual(video: ScoredVideo): string {
   if (video.probe.hasManualJp) {
     return "manual";
   }
@@ -121,20 +127,24 @@ function createVideoTableColumns(): TableColumn<DisplayVideo>[] {
       value: (video) => truncate(video.title, 54),
     },
     {
+      header: "type",
+      value: (video) => video.contentType,
+    },
+    {
       header: "has_jp",
       value: (video) => (video.probe.hasJp ? "yes" : "no"),
     },
     {
       header: "manual",
-      value: (video) => formatLabel(video),
-    },
-    {
-      header: "duration",
-      value: (video) => formatDuration(video.probe.durationSeconds ?? video.durationSeconds),
+      value: (video) => formatManual(video),
     },
     {
       header: "density",
       value: (video) => formatDecimal(video.probe.speechDensity, 3),
+    },
+    {
+      header: "avg_chars",
+      value: (video) => formatDecimal(video.probe.averageCharsPerLine, 1),
     },
     {
       header: "score",
@@ -155,13 +165,39 @@ function toDisplayRows(videos: ScoredVideo[], labels: Map<string, ReviewLabel>):
   }));
 }
 
-function printSection(
-  title: string,
-  rows: ScoredVideo[],
-  labels: Map<string, ReviewLabel> = new Map<string, ReviewLabel>()
-): void {
+function printSection(title: string, rows: ScoredVideo[], labels: Map<string, ReviewLabel>): void {
   console.log(`\n${title}`);
   console.log(renderTable(toDisplayRows(rows, labels), createVideoTableColumns()));
+}
+
+function countMissingLabels(deck: ReviewDeckEntry[], labels: Map<string, ReviewLabel>): number {
+  return deck.filter((video) => !labels.has(video.videoId)).length;
+}
+
+function formatTypeMix(mix: Record<string, number>): string {
+  return Object.entries(mix)
+    .filter(([, count]) => count > 0)
+    .map(([type, count]) => `${type}=${count}`)
+    .join(", ") || "-";
+}
+
+function decorateForSnapshot(
+  videos: ScoredVideo[],
+  deck: ReviewDeckEntry[],
+  labels: Map<string, ReviewLabel>
+): Array<ScoredVideo & { label?: ReviewLabel; inRawTop10: boolean; inFilteredTop10: boolean; inFullTop10: boolean }> {
+  const deckById = new Map(deck.map((video) => [video.videoId, video] as const));
+
+  return videos.map((video) => {
+    const reviewEntry = deckById.get(video.videoId);
+    return {
+      ...video,
+      label: labels.get(video.videoId),
+      inRawTop10: reviewEntry?.inRawTop10 ?? false,
+      inFilteredTop10: reviewEntry?.inFilteredTop10 ?? false,
+      inFullTop10: reviewEntry?.inFullTop10 ?? false,
+    };
+  });
 }
 
 async function main(): Promise<number> {
@@ -189,58 +225,95 @@ async function main(): Promise<number> {
     logger: log,
   });
 
+  const rawTop10 = result.rawBaselineRanking.slice(0, 10);
+  const filteredTop10 = result.filteredBaselineRanking.slice(0, 10);
+  const fullTop10 = result.fullSystemRanking.slice(0, 10);
+  const reviewDeck = buildReviewDeck(result.rawBaselineRanking, result.filteredBaselineRanking, result.fullSystemRanking, 10);
+
+  const existingDataset = await loadReviewDataset();
+  const existingLabels = labelsFromDataset(existingDataset);
+  const missingLabelCount = countMissingLabels(reviewDeck, existingLabels);
+  log(
+    `[storage] dataset_labels=${existingLabels.size} review_deck=${reviewDeck.length} missing_labels=${missingLabelCount}`
+  );
+
+  let labels = existingLabels;
+  if (reviewEnabled && missingLabelCount > 0) {
+    console.log(
+      `\nManual review deck: ${reviewDeck.length} videos. Reusing ${reviewDeck.length - missingLabelCount} stored labels and asking for ${missingLabelCount} new labels.`
+    );
+    labels = await collectReviewLabels(reviewDeck, existingLabels);
+  } else if (reviewEnabled) {
+    console.log("\nManual review skipped because all videos in the review deck already have stored labels.");
+  } else {
+    log("[review] skipped interactive review disabled or stdin is not a TTY");
+    console.log("\nManual review skipped because stdin is not interactive or --no-review was provided.");
+  }
+
+  const mergedDataset = mergeDatasetLabels(existingDataset, reviewDeck, labels);
+  await saveReviewDataset(mergedDataset);
+  log(`[storage] dataset saved labels=${Object.keys(mergedDataset.labelsByVideoId).length}`);
+
+  const rawMetric = computePrecisionAt10(result.rawBaselineRanking, labels);
+  const filteredMetric = computePrecisionAt10(result.filteredBaselineRanking, labels);
+  const fullMetric = computePrecisionAt10(result.fullSystemRanking, labels);
+  const evaluation = buildEvaluationReport({
+    raw: rawMetric,
+    filtered: filteredMetric,
+    full: fullMetric,
+    captionDetectionRate: result.probeStats.total > 0 ? result.probeStats.hasJp / result.probeStats.total : 0,
+    removalRate: result.candidates.length > 0 ? result.filteredOutCount / result.candidates.length : 0,
+    top10TypeMix: computeTop10TypeMix(result.fullSystemRanking),
+  });
+
   console.log(`Queries: ${queries.join(" | ")}`);
   console.log(`Candidates collected: ${result.candidates.length}`);
   console.log(
     `Captions: ${result.probeStats.hasJp}/${result.probeStats.total} JP, ${result.probeStats.manualJp} manual, ${result.probeStats.autoJp} auto`
   );
-  log(
-    `[cli] finished candidates=${result.candidates.length} scored=${result.scoredVideos.length} jp=${result.probeStats.hasJp}/${result.probeStats.total} manual=${result.probeStats.manualJp} auto=${result.probeStats.autoJp}`
-  );
+  console.log(`Hard-filtered: ${result.filteredOutCount}/${result.candidates.length}`);
 
-  const heuristicTop10 = result.heuristicRanking.slice(0, 10);
-  const baselineTop10 = result.baselineRanking.slice(0, 10);
-
-  printSection("Heuristic top 10", heuristicTop10);
-  printSection("Baseline top 10", baselineTop10);
-
-  if (!reviewEnabled) {
-    log("[review] skipped interactive review disabled or stdin is not a TTY");
-    console.log("\nManual review skipped because stdin is not interactive or --no-review was provided.");
-    return 0;
-  }
-
-  const reviewDeck = buildReviewDeck(heuristicTop10, baselineTop10, 10);
-  log(
-    `[review] deck_size=${reviewDeck.length} heuristic_top10=${heuristicTop10.length} baseline_top10=${baselineTop10.length}`
-  );
-  console.log(
-    `\nManual review deck: ${reviewDeck.length} videos. Label each item as GOOD, MID or BAD.`
-  );
-  const labels = await collectReviewLabels(reviewDeck);
-
-  const heuristicMetric = computePrecisionAt10(result.heuristicRanking, labels);
-  const baselineMetric = computePrecisionAt10(result.baselineRanking, labels);
-  const evaluation = buildEvaluationReport({
-    heuristic: heuristicMetric,
-    baseline: baselineMetric,
-    captionDetectionRate: result.probeStats.total > 0 ? result.probeStats.hasJp / result.probeStats.total : 0,
-  });
-
-  const labeledHeuristicTop10 = toDisplayRows(heuristicTop10, labels);
-  const labeledBaselineTop10 = toDisplayRows(baselineTop10, labels);
-
-  printSection("Heuristic top 10 (labeled)", labeledHeuristicTop10, labels);
-  printSection("Baseline top 10 (labeled)", labeledBaselineTop10, labels);
+  printSection("Raw baseline top 10", rawTop10, labels);
+  printSection("Filtered baseline top 10", filteredTop10, labels);
+  printSection("Full system top 10", fullTop10, labels);
 
   log(
-    `[eval] heuristic_p10=${formatDecimal(heuristicMetric.precisionAt10 * 100, 1)}% baseline_p10=${formatDecimal(baselineMetric.precisionAt10 * 100, 1)}% caption_rate=${formatDecimal(evaluation.captionDetectionRate * 100, 1)}% verdict=${evaluation.verdict}`
+    `[eval] raw_p10=${formatDecimal(rawMetric.precisionAt10 * 100, 1)}% filtered_p10=${formatDecimal(filteredMetric.precisionAt10 * 100, 1)}% full_p10=${formatDecimal(fullMetric.precisionAt10 * 100, 1)}% removal_rate=${formatDecimal(evaluation.removalRate * 100, 1)}% verdict=${evaluation.verdict}`
   );
   console.log("\nEvaluation");
-  console.log(`Heuristic precision@10: ${formatDecimal(heuristicMetric.precisionAt10 * 100, 1)}%`);
-  console.log(`Baseline precision@10: ${formatDecimal(baselineMetric.precisionAt10 * 100, 1)}%`);
+  console.log(
+    `Raw baseline precision@10: ${formatDecimal(rawMetric.precisionAt10 * 100, 1)}% (${rawMetric.labeledCount}/${rawMetric.evaluatedCount} labeled)`
+  );
+  console.log(
+    `Filtered baseline precision@10: ${formatDecimal(filteredMetric.precisionAt10 * 100, 1)}% (${filteredMetric.labeledCount}/${filteredMetric.evaluatedCount} labeled)`
+  );
+  console.log(
+    `Full system precision@10: ${formatDecimal(fullMetric.precisionAt10 * 100, 1)}% (${fullMetric.labeledCount}/${fullMetric.evaluatedCount} labeled)`
+  );
+  console.log(`Delta (filter): ${formatDecimal(evaluation.deltaFilter * 100, 1)}%`);
+  console.log(`Delta (ranking): ${formatDecimal(evaluation.deltaRanking * 100, 1)}%`);
+  console.log(`Delta (total): ${formatDecimal(evaluation.deltaTotal * 100, 1)}%`);
   console.log(`Caption detection rate: ${formatDecimal(evaluation.captionDetectionRate * 100, 1)}%`);
+  console.log(`Removal rate: ${formatDecimal(evaluation.removalRate * 100, 1)}%`);
+  console.log(
+    `False positive rate: ${evaluation.falsePositiveRate === undefined ? "-" : `${formatDecimal(evaluation.falsePositiveRate * 100, 1)}%`}`
+  );
+  console.log(`Top10 type mix: ${formatTypeMix(evaluation.top10TypeMix)}`);
   console.log(`Verdict: ${evaluation.verdict}`);
+
+  const snapshotPath = await saveRunSnapshot({
+    queries,
+    topK: args.topK,
+    maxVideos: args.maxVideos,
+    rawTop10: decorateForSnapshot(rawTop10, reviewDeck, labels),
+    filteredTop10: decorateForSnapshot(filteredTop10, reviewDeck, labels),
+    fullTop10: decorateForSnapshot(fullTop10, reviewDeck, labels),
+    reviewDeck: decorateForSnapshot(reviewDeck, reviewDeck, labels),
+    probeStats: result.probeStats,
+    filteredOutCount: result.filteredOutCount,
+    evaluation,
+  });
+  log(`[storage] run snapshot saved ${snapshotPath}`);
 
   return 0;
 }
