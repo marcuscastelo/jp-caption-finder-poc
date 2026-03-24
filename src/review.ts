@@ -44,6 +44,10 @@ export function buildReviewDeck(
   return deck;
 }
 
+export function formatReviewPrompt(video: ScoredVideo, index: number, total: number): string {
+  return `\n[${index + 1}/${total}] ${video.title}\n${video.webpageUrl}\nLabel (GOOD/MID/BAD): `;
+}
+
 export async function collectReviewLabels(deck: ScoredVideo[]): Promise<Map<string, ReviewLabel>> {
   const rl = createInterface({
     input: process.stdin,
@@ -55,9 +59,7 @@ export async function collectReviewLabels(deck: ScoredVideo[]): Promise<Map<stri
     for (let index = 0; index < deck.length; index += 1) {
       const video = deck[index]!;
       while (true) {
-        const answer = await rl.question(
-          `\n[${index + 1}/${deck.length}] ${video.title}\nLabel (GOOD/MID/BAD): `
-        );
+        const answer = await rl.question(formatReviewPrompt(video, index, deck.length));
         const label = parseReviewLabel(answer);
         if (label) {
           labels.set(video.videoId, label);
@@ -71,4 +73,3 @@ export async function collectReviewLabels(deck: ScoredVideo[]): Promise<Map<stri
     rl.close();
   }
 }
-
