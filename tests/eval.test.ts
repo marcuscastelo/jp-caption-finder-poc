@@ -3,7 +3,7 @@ import { deepEqual, equal, match, ok } from "node:assert/strict";
 import { buildEvaluationReport, computePrecisionAt10, computeTop10TypeMix } from "../src/eval.js";
 import type { ReviewLabel, ScoredVideo } from "../src/types.js";
 
-function makeVideo(videoId: string, contentType: ScoredVideo["contentType"] = "vlog_personal"): ScoredVideo {
+function makeVideo(videoId: string, contentType: ScoredVideo["contentType"] = "unknown"): ScoredVideo {
   return {
     videoId,
     title: videoId,
@@ -57,22 +57,24 @@ test("precision@10 counts GOOD labels only and tracks label coverage", () => {
 
 test("top10 type mix counts the full system distribution", () => {
   const mix = computeTop10TypeMix([
-    makeVideo("v1", "thinking_narrative"),
-    makeVideo("v2", "thinking_narrative"),
-    makeVideo("v3", "vlog_personal"),
+    makeVideo("v1", "narrative_personal"),
+    makeVideo("v2", "reflective_personal"),
+    makeVideo("v3", "vlog_routine"),
   ]);
 
   deepEqual(mix, {
-    vlog_personal: 1,
-    thinking_narrative: 2,
-    travel_aesthetic: 0,
+    narrative_personal: 1,
+    reflective_personal: 1,
+    vlog_routine: 1,
+    vlog_shopping: 0,
+    vlog_travel: 0,
     learning: 0,
     music: 0,
     unknown: 0,
   });
 });
 
-test("evaluation report passes when full system beats both baselines and hits target", () => {
+test("evaluation report passes when full system beats both baselines and hits the v3 target", () => {
   const report = buildEvaluationReport({
     raw: {
       precisionAt10: 0.1,
@@ -84,6 +86,15 @@ test("evaluation report passes when full system beats both baselines and hits ta
       falsePositiveRate: 0.8,
     },
     filtered: {
+      precisionAt10: 0.2,
+      labeledGood: 2,
+      labeledMid: 4,
+      labeledBad: 4,
+      evaluatedCount: 10,
+      labeledCount: 10,
+      falsePositiveRate: 0.4,
+    },
+    full: {
       precisionAt10: 0.4,
       labeledGood: 4,
       labeledMid: 3,
@@ -92,21 +103,16 @@ test("evaluation report passes when full system beats both baselines and hits ta
       labeledCount: 10,
       falsePositiveRate: 0.3,
     },
-    full: {
-      precisionAt10: 0.6,
-      labeledGood: 6,
-      labeledMid: 2,
-      labeledBad: 2,
-      evaluatedCount: 10,
-      labeledCount: 10,
-      falsePositiveRate: 0.2,
-    },
     captionDetectionRate: 0.85,
     removalRate: 0.3,
+    positiveTypePrecisionAt10: 0.75,
+    negativeTypeFalsePositiveRate: 0.2,
     top10TypeMix: {
-      vlog_personal: 4,
-      thinking_narrative: 3,
-      travel_aesthetic: 1,
+      narrative_personal: 4,
+      reflective_personal: 3,
+      vlog_routine: 1,
+      vlog_shopping: 0,
+      vlog_travel: 1,
       learning: 0,
       music: 0,
       unknown: 2,
@@ -114,11 +120,62 @@ test("evaluation report passes when full system beats both baselines and hits ta
   });
 
   equal(report.pass, true);
-  ok(Math.abs(report.deltaFilter - 0.3) < 1e-9);
+  ok(Math.abs(report.deltaFilter - 0.1) < 1e-9);
   ok(Math.abs(report.deltaRanking - 0.2) < 1e-9);
-  ok(Math.abs(report.deltaTotal - 0.5) < 1e-9);
-  equal(report.falsePositiveRate, 0.2);
+  ok(Math.abs(report.deltaTotal - 0.3) < 1e-9);
+  equal(report.falsePositiveRate, 0.3);
+  equal(report.positiveTypePrecisionAt10, 0.75);
+  equal(report.negativeTypeFalsePositiveRate, 0.2);
   equal(report.validRun, true);
+});
+
+test("evaluation report calls out the stretch goal when full system reaches 50 percent", () => {
+  const report = buildEvaluationReport({
+    raw: {
+      precisionAt10: 0.1,
+      labeledGood: 1,
+      labeledMid: 1,
+      labeledBad: 8,
+      evaluatedCount: 10,
+      labeledCount: 10,
+      falsePositiveRate: 0.8,
+    },
+    filtered: {
+      precisionAt10: 0.3,
+      labeledGood: 3,
+      labeledMid: 3,
+      labeledBad: 4,
+      evaluatedCount: 10,
+      labeledCount: 10,
+      falsePositiveRate: 0.4,
+    },
+    full: {
+      precisionAt10: 0.5,
+      labeledGood: 5,
+      labeledMid: 3,
+      labeledBad: 2,
+      evaluatedCount: 10,
+      labeledCount: 10,
+      falsePositiveRate: 0.2,
+    },
+    captionDetectionRate: 0.85,
+    removalRate: 0.3,
+    positiveTypePrecisionAt10: 0.8,
+    negativeTypeFalsePositiveRate: 0.1,
+    top10TypeMix: {
+      narrative_personal: 4,
+      reflective_personal: 4,
+      vlog_routine: 1,
+      vlog_shopping: 0,
+      vlog_travel: 1,
+      learning: 0,
+      music: 0,
+      unknown: 0,
+    },
+  });
+
+  equal(report.pass, true);
+  match(report.verdict, /stretch goal/);
 });
 
 test("evaluation report marks invalid runs when caption detection rate collapses", () => {
@@ -152,10 +209,14 @@ test("evaluation report marks invalid runs when caption detection rate collapses
     },
     captionDetectionRate: 0.12,
     removalRate: 0.2,
+    positiveTypePrecisionAt10: 0.2,
+    negativeTypeFalsePositiveRate: 0.8,
     top10TypeMix: {
-      vlog_personal: 10,
-      thinking_narrative: 0,
-      travel_aesthetic: 0,
+      narrative_personal: 10,
+      reflective_personal: 0,
+      vlog_routine: 0,
+      vlog_shopping: 0,
+      vlog_travel: 0,
       learning: 0,
       music: 0,
       unknown: 0,

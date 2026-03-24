@@ -21,44 +21,73 @@ const MUSIC_PATTERNS = [
   /耐久/i,
 ];
 
-const TRAVEL_AESTHETIC_PATTERNS = [
-  /cinematic/i,
+const TRAVEL_PATTERNS = [
   /travel film/i,
+  /\btravel\b/i,
+  /\btrip\b/i,
+  /旅行/i,
+  /旅/i,
+  /観光/i,
+  /おすすめスポット/i,
+  /グルメスポット/i,
+  /散策/i,
+  /guide/i,
+  /cinematic/i,
   /\b4k\b/i,
   /drone/i,
   /映像美/i,
-  /\btrip\b/i,
-  /\btravel\b/i,
-  /旅/i,
-  /観光/i,
 ];
 
-const THINKING_PATTERNS = [
-  /について/i,
-  /話す/i,
+const SHOPPING_PATTERNS = [
+  /買い物/i,
+  /スーパー/i,
+  /コストコ/i,
+  /\bshopping\b/i,
+  /購入品/i,
+  /食材/i,
+  /日用品/i,
+];
+
+const ROUTINE_PATTERNS = [
+  /ルーティン/i,
+  /morning routine/i,
+  /night routine/i,
+  /日常生活/i,
+  /日常/i,
+  /暮らし/i,
+  /一人暮らし/i,
+];
+
+const REFLECTIVE_PATTERNS = [
   /思う/i,
-  /考え/i,
+  /考える/i,
+  /話す/i,
+  /について/i,
+  /本音/i,
+  /理由/i,
   /なぜ/i,
 ];
 
-const VLOG_SUPPORT_PATTERNS = [
-  /\bvlog\b/i,
-  /一日/i,
-  /密着/i,
-  /日常/i,
-  /暮らし/i,
-  /生活/i,
-  /ルーティン/i,
+const NARRATIVE_PATTERNS = [
+  /解雇/i,
+  /現実/i,
+  /実態/i,
+  /初めて/i,
+  /どうして/i,
+  /どうやって/i,
+  /してみた/i,
+  /レイオフ/i,
+  /苦悩/i,
+  /孤独/i,
+  /辛い/i,
+  /悩み/i,
+  /考えた/i,
+  /diaries/i,
+  /day in the life/i,
 ];
-
-const STRONG_VLOG_PATTERNS = [/一日.*密着/i, /密着.*一日/i];
 
 function matchesAny(value: string, patterns: RegExp[]): boolean {
   return patterns.some((pattern) => pattern.test(value));
-}
-
-function countMatches(value: string, patterns: RegExp[]): number {
-  return patterns.reduce((count, pattern) => count + Number(pattern.test(value)), 0);
 }
 
 function compareNullableNumberDesc(a: number | null, b: number | null): number {
@@ -74,6 +103,45 @@ function compareNullableNumberDesc(a: number | null, b: number | null): number {
   return b - a;
 }
 
+function contentTypeScore(contentType: ContentType): number {
+  switch (contentType) {
+    case "narrative_personal":
+      return 3;
+    case "reflective_personal":
+      return 2.5;
+    case "vlog_routine":
+      return -0.5;
+    case "vlog_shopping":
+      return -1.5;
+    case "vlog_travel":
+      return -2;
+    case "learning":
+    case "music":
+    case "unknown":
+      return 0;
+  }
+}
+
+function contentTypeTieBreakWeight(contentType: ContentType): number {
+  switch (contentType) {
+    case "reflective_personal":
+      return 5;
+    case "narrative_personal":
+      return 4;
+    case "unknown":
+      return 3;
+    case "vlog_routine":
+      return 2;
+    case "vlog_shopping":
+      return 1;
+    case "vlog_travel":
+      return 0;
+    case "learning":
+    case "music":
+      return -1;
+  }
+}
+
 export function classifyContentType(title: string): ContentType {
   const normalized = normalizeTextForMatch(title);
 
@@ -85,19 +153,35 @@ export function classifyContentType(title: string): ContentType {
     return "music";
   }
 
-  if (matchesAny(normalized, TRAVEL_AESTHETIC_PATTERNS)) {
-    return "travel_aesthetic";
+  if (matchesAny(normalized, REFLECTIVE_PATTERNS)) {
+    return "reflective_personal";
   }
 
-  if (matchesAny(normalized, THINKING_PATTERNS)) {
-    return "thinking_narrative";
+  if (matchesAny(normalized, NARRATIVE_PATTERNS)) {
+    return "narrative_personal";
   }
 
-  if (matchesAny(normalized, STRONG_VLOG_PATTERNS) || countMatches(normalized, VLOG_SUPPORT_PATTERNS) >= 2) {
-    return "vlog_personal";
+  if (matchesAny(normalized, TRAVEL_PATTERNS)) {
+    return "vlog_travel";
+  }
+
+  if (matchesAny(normalized, SHOPPING_PATTERNS)) {
+    return "vlog_shopping";
+  }
+
+  if (matchesAny(normalized, ROUTINE_PATTERNS)) {
+    return "vlog_routine";
   }
 
   return "unknown";
+}
+
+export function isPositiveContentType(contentType: ContentType): contentType is "narrative_personal" | "reflective_personal" {
+  return contentType === "narrative_personal" || contentType === "reflective_personal";
+}
+
+export function isNegativeContentType(contentType: ContentType): contentType is "vlog_routine" | "vlog_shopping" | "vlog_travel" {
+  return contentType === "vlog_routine" || contentType === "vlog_shopping" || contentType === "vlog_travel";
 }
 
 export function isHardFilteredContentType(contentType: ContentType): contentType is "learning" | "music" {
@@ -112,42 +196,17 @@ export function normalizeAverageChars(averageCharsPerLine: number | null): numbe
   return clamp((averageCharsPerLine - 6) / 12, -1, 1);
 }
 
-function contentTypeTieBreakWeight(contentType: ContentType): number {
-  switch (contentType) {
-    case "thinking_narrative":
-      return 4;
-    case "vlog_personal":
-      return 3;
-    case "unknown":
-      return 2;
-    case "travel_aesthetic":
-      return 1;
-    case "learning":
-    case "music":
-      return 0;
-  }
-}
-
 export function scoreVideo(candidate: SearchHit, probe: CaptionProbeResult): ScoredVideo {
   const contentType = classifyContentType(candidate.title);
   const isHardFiltered = isHardFilteredContentType(contentType);
   const avgCharsNormalized = normalizeAverageChars(probe.averageCharsPerLine);
 
-  let score = 0;
+  let score = contentTypeScore(contentType);
   if (probe.hasJapaneseCaptions === true) {
     score += 3;
   }
   if (probe.manualJapaneseCaptions === true) {
     score += 2;
-  }
-  if (contentType === "thinking_narrative") {
-    score += 3;
-  }
-  if (contentType === "vlog_personal") {
-    score += 2;
-  }
-  if (contentType === "travel_aesthetic") {
-    score -= 3;
   }
   if (probe.speechDensity !== null) {
     score += probe.speechDensity * 1.5;

@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { ReviewDataset, ReviewDeckEntry, ReviewLabel, StoredReviewLabel } from "./types.js";
+import type { EvaluationReport, ReviewDataset, ReviewDeckEntry, ReviewLabel, StoredReviewLabel } from "./types.js";
 
 export function getDefaultDataDir(): string {
   return join(process.cwd(), "data");
@@ -118,7 +118,7 @@ export interface RunSnapshotOptions {
     captionsUnknownCount: number;
   };
   filteredOutCount: number;
-  evaluation: unknown;
+  evaluation: EvaluationReport;
 }
 
 export async function saveRunSnapshot(

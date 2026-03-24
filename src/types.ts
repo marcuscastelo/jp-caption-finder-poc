@@ -13,9 +13,11 @@ export type CaptionState =
 export type SearchSource = "youtube-api" | "yt-dlp";
 
 export type ContentType =
-  | "vlog_personal"
-  | "thinking_narrative"
-  | "travel_aesthetic"
+  | "narrative_personal"
+  | "reflective_personal"
+  | "vlog_routine"
+  | "vlog_shopping"
+  | "vlog_travel"
   | "learning"
   | "music"
   | "unknown";
@@ -115,6 +117,8 @@ export interface EvaluationReport {
   captionDetectionRate: number;
   removalRate: number;
   falsePositiveRate?: number;
+  positiveTypePrecisionAt10: number;
+  negativeTypeFalsePositiveRate: number;
   top10TypeMix: Record<ContentType, number>;
   validRun: boolean;
   invalidReason?: string;

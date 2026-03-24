@@ -6,6 +6,7 @@ import { runPipeline } from "./pipeline.js";
 import { loadEnvFile } from "./env.js";
 import { buildReviewDeck, collectReviewLabels } from "./review.js";
 import { buildEvaluationReport, computePrecisionAt10, computeTop10TypeMix } from "./eval.js";
+import { isNegativeContentType, isPositiveContentType } from "./scoring.js";
 import {
   labelsFromDataset,
   loadReviewDataset,
@@ -287,6 +288,14 @@ async function main(): Promise<number> {
   const rawMetric = computePrecisionAt10(result.rawBaselineRanking, labels);
   const filteredMetric = computePrecisionAt10(result.filteredBaselineRanking, labels);
   const fullMetric = computePrecisionAt10(result.fullSystemRanking, labels);
+  const positiveTypeMetric = computePrecisionAt10(
+    result.fullSystemRanking.filter((video) => isPositiveContentType(video.contentType)),
+    labels
+  );
+  const negativeTypeMetric = computePrecisionAt10(
+    result.fullSystemRanking.filter((video) => isNegativeContentType(video.contentType)),
+    labels
+  );
   const evaluation = buildEvaluationReport({
     raw: rawMetric,
     filtered: filteredMetric,
@@ -294,6 +303,8 @@ async function main(): Promise<number> {
     captionDetectionRate:
       result.probeStats.total > 0 ? result.probeStats.hasJapaneseCaptions / result.probeStats.total : 0,
     removalRate: result.candidates.length > 0 ? result.filteredOutCount / result.candidates.length : 0,
+    positiveTypePrecisionAt10: positiveTypeMetric.precisionAt10,
+    negativeTypeFalsePositiveRate: negativeTypeMetric.falsePositiveRate,
     top10TypeMix: computeTop10TypeMix(result.fullSystemRanking),
   });
 
@@ -349,6 +360,12 @@ async function main(): Promise<number> {
     `False positive rate: ${evaluation.falsePositiveRate === undefined ? "-" : `${formatDecimal(evaluation.falsePositiveRate * 100, 1)}%`}`
   );
   console.log(`Top10 type mix: ${formatTypeMix(evaluation.top10TypeMix)}`);
+  console.log(
+    `Positive-type precision@10 (narrative/reflective): ${formatDecimal(evaluation.positiveTypePrecisionAt10 * 100, 1)}%`
+  );
+  console.log(
+    `Negative-type false positive rate (routine/shopping/travel): ${formatDecimal(evaluation.negativeTypeFalsePositiveRate * 100, 1)}%`
+  );
   console.log(`Verdict: ${evaluation.verdict}`);
 
   const snapshotPath = await saveRunSnapshot({

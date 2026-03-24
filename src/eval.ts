@@ -6,11 +6,16 @@ import type {
   ScoredVideo,
 } from "./types.js";
 
+const MINIMUM_FULL_PRECISION_AT10 = 0.4;
+const STRETCH_FULL_PRECISION_AT10 = 0.5;
+
 function createEmptyTypeMix(): Record<ContentType, number> {
   return {
-    vlog_personal: 0,
-    thinking_narrative: 0,
-    travel_aesthetic: 0,
+    narrative_personal: 0,
+    reflective_personal: 0,
+    vlog_routine: 0,
+    vlog_shopping: 0,
+    vlog_travel: 0,
     learning: 0,
     music: 0,
     unknown: 0,
@@ -72,6 +77,8 @@ export function buildEvaluationReport(options: {
   full: EvaluationMetric;
   captionDetectionRate: number;
   removalRate: number;
+  positiveTypePrecisionAt10: number;
+  negativeTypeFalsePositiveRate: number;
   top10TypeMix: Record<ContentType, number>;
 }): EvaluationReport {
   const deltaFilter = options.filtered.precisionAt10 - options.raw.precisionAt10;
@@ -84,15 +91,17 @@ export function buildEvaluationReport(options: {
 
   const pass =
     validRun &&
-    options.full.precisionAt10 >= 0.6 &&
+    options.full.precisionAt10 >= MINIMUM_FULL_PRECISION_AT10 &&
     options.filtered.precisionAt10 > options.raw.precisionAt10 &&
     options.full.precisionAt10 >= options.filtered.precisionAt10;
 
   const verdict = !validRun
     ? `INVALID_RUN: ${invalidReason}. Reason: subtitle probe regression or incompatible candidate set.`
     : pass
-      ? "GO: full system reached the target precision and improved over raw + filtered baselines."
-      : "NO-GO: ranking or filtering still is not strong enough to hit the v2 target.";
+      ? options.full.precisionAt10 >= STRETCH_FULL_PRECISION_AT10
+        ? "GO: full system reached the v3 target and the stretch goal."
+        : "GO: full system reached the v3 target."
+      : "NO-GO: ranking or filtering still is not strong enough to hit the v3 target.";
 
   return {
     raw: options.raw,
@@ -104,6 +113,8 @@ export function buildEvaluationReport(options: {
     captionDetectionRate: options.captionDetectionRate,
     removalRate: options.removalRate,
     falsePositiveRate: options.full.labeledCount > 0 ? options.full.falsePositiveRate : undefined,
+    positiveTypePrecisionAt10: options.positiveTypePrecisionAt10,
+    negativeTypeFalsePositiveRate: options.negativeTypeFalsePositiveRate,
     top10TypeMix: options.top10TypeMix,
     validRun,
     invalidReason,

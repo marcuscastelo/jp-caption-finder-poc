@@ -38,12 +38,20 @@ const probe: CaptionProbeResult = {
   transcriptSample: "今日は東京に行きます。",
 };
 
-test("classifier keeps weak vlog titles as unknown and respects precedence", () => {
+test("classifier splits narrative, reflective, routine, shopping and travel titles", () => {
   equal(classifyContentType("Japanese Listening Practice VLOG"), "learning");
   equal(classifyContentType("歌ってみた cover MV"), "music");
-  equal(classifyContentType("Tokyo travel vlog cinematic 4K"), "travel_aesthetic");
-  equal(classifyContentType("なぜ東京で暮らすのか話す"), "thinking_narrative");
-  equal(classifyContentType("日常VLOG 一日ルーティン"), "vlog_personal");
+  equal(classifyContentType("Tokyo travel vlog cinematic 4K"), "vlog_travel");
+  equal(classifyContentType("スーパーで買い物する日"), "vlog_shopping");
+  equal(classifyContentType("なぜ東京で暮らすのか話す"), "reflective_personal");
+  equal(classifyContentType("【突然の解雇】この先どうやって生きていけばいいのだろう"), "narrative_personal");
+  equal(classifyContentType("日常VLOG 一日ルーティン"), "vlog_routine");
+  equal(classifyContentType("tokyo diaries : relaxing alone at a café is perfect🍈"), "narrative_personal");
+  equal(classifyContentType("School vlog | A day in the life of a late high school girl 🏫🔖"), "narrative_personal");
+  equal(
+    classifyContentType("【中国の実態】今の中国に一般人が行くとこうなります…中国旅行の現実を見てきた【上海】"),
+    "narrative_personal"
+  );
   equal(classifyContentType("Tokyo Vlog"), "unknown");
   equal(classifyContentType("私"), "unknown");
 });
@@ -55,13 +63,21 @@ test("average chars normalization stays nullable and saturates high values", () 
   equal(normalizeAverageChars(30), 1);
 });
 
-test("hard filters remove learning and music, while unknown caption info is not treated as zero/false", () => {
-  const thinking = scoreVideo(
-    { ...baseCandidate, videoId: "thinking", title: "なぜ日本で暮らすのか話す" },
+test("hard filters remove learning and music, while type penalties still hold back filler", () => {
+  const narrative = scoreVideo(
+    { ...baseCandidate, videoId: "narrative", title: "【突然の解雇】この先どうやって生きていけばいいのだろう" },
     { ...probe, averageCharsPerLine: 14 }
   );
-  const vlog = scoreVideo(
-    { ...baseCandidate, videoId: "vlog", title: "日常VLOG 一日ルーティン" },
+  const reflective = scoreVideo(
+    { ...baseCandidate, videoId: "reflective", title: "なぜ日本で暮らすのか話す" },
+    { ...probe, averageCharsPerLine: 14 }
+  );
+  const routine = scoreVideo(
+    { ...baseCandidate, videoId: "routine", title: "日常VLOG 一日ルーティン" },
+    { ...probe, averageCharsPerLine: 14 }
+  );
+  const shopping = scoreVideo(
+    { ...baseCandidate, videoId: "shopping", title: "フランスのスーパーで買い物" },
     { ...probe, averageCharsPerLine: 14 }
   );
   const travel = scoreVideo(
@@ -95,12 +111,14 @@ test("hard filters remove learning and music, while unknown caption info is not 
     }
   );
 
-  ok(thinking.score > vlog.score);
-  ok(vlog.score > travel.score);
+  ok(narrative.score > reflective.score);
+  ok(reflective.score > routine.score);
+  ok(routine.score > shopping.score);
+  ok(shopping.score > travel.score);
   equal(learning.isHardFiltered, true);
   equal(music.isHardFiltered, true);
   ok(isHardFilteredContentType(learning.contentType));
   ok(isHardFilteredContentType(music.contentType));
   equal(unknownCaptionProbe.avgCharsNormalized, null);
-  ok(unknownCaptionProbe.score < vlog.score);
+  ok(unknownCaptionProbe.score < routine.score);
 });

@@ -31,7 +31,7 @@ function makeVideo(videoId: string, title: string): ScoredVideo {
       secondsPerLine: 40,
     },
     score: 5,
-    contentType: "vlog_personal",
+    contentType: "narrative_personal",
     isHardFiltered: false,
     avgCharsNormalized: 0,
   };

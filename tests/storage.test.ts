@@ -10,7 +10,7 @@ import {
   saveReviewDataset,
   saveRunSnapshot,
 } from "../src/storage.js";
-import type { ReviewDeckEntry } from "../src/types.js";
+import type { EvaluationReport, ReviewDeckEntry } from "../src/types.js";
 
 function makeDeckEntry(videoId: string): ReviewDeckEntry {
   return {
@@ -40,7 +40,7 @@ function makeDeckEntry(videoId: string): ReviewDeckEntry {
       secondsPerLine: 40,
     },
     score: 5,
-    contentType: "vlog_personal",
+    contentType: "narrative_personal",
     isHardFiltered: false,
     avgCharsNormalized: 0,
     inRawTop10: true,
@@ -62,12 +62,62 @@ test("dataset persistence reuses labels by video id", async () => {
   const labels = labelsFromDataset(reloaded);
 
   equal(labels.get("abc123"), "GOOD");
-  equal(reloaded.labelsByVideoId.abc123?.features.contentType, "vlog_personal");
+  equal(reloaded.labelsByVideoId.abc123?.features.contentType, "narrative_personal");
 });
 
 test("run snapshots are written under the target directory", async () => {
   const tempDir = await mkdtemp(join(tmpdir(), "jp-caption-finder-run-"));
   const entry = makeDeckEntry("abc123");
+  const evaluation: EvaluationReport = {
+    raw: {
+      precisionAt10: 0.1,
+      labeledGood: 1,
+      labeledMid: 1,
+      labeledBad: 8,
+      evaluatedCount: 10,
+      labeledCount: 10,
+      falsePositiveRate: 0.8,
+    },
+    filtered: {
+      precisionAt10: 0.2,
+      labeledGood: 2,
+      labeledMid: 3,
+      labeledBad: 5,
+      evaluatedCount: 10,
+      labeledCount: 10,
+      falsePositiveRate: 0.5,
+    },
+    full: {
+      precisionAt10: 0.3,
+      labeledGood: 3,
+      labeledMid: 3,
+      labeledBad: 4,
+      evaluatedCount: 10,
+      labeledCount: 10,
+      falsePositiveRate: 0.4,
+    },
+    deltaFilter: 0.1,
+    deltaRanking: 0.1,
+    deltaTotal: 0.2,
+    captionDetectionRate: 0.85,
+    removalRate: 0.3,
+    falsePositiveRate: 0.4,
+    positiveTypePrecisionAt10: 0.5,
+    negativeTypeFalsePositiveRate: 0.25,
+    top10TypeMix: {
+      narrative_personal: 1,
+      reflective_personal: 1,
+      vlog_routine: 0,
+      vlog_shopping: 0,
+      vlog_travel: 0,
+      learning: 0,
+      music: 0,
+      unknown: 0,
+    },
+    validRun: true,
+    pass: true,
+    verdict: "GO: full system reached the v3 target.",
+  };
 
   const snapshotPath = await saveRunSnapshot(
     {
@@ -91,7 +141,7 @@ test("run snapshots are written under the target directory", async () => {
         captionsUnknownCount: 0,
       },
       filteredOutCount: 0,
-      evaluation: { pass: true },
+      evaluation,
     },
     tempDir
   );
