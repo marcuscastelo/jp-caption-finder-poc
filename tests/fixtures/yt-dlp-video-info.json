@@ -1,0 +1,26 @@
+{
+  "id": "abc123",
+  "duration": 120,
+  "subtitles": {
+    "ja": [
+      {
+        "ext": "vtt",
+        "url": "https://example.com/manual.vtt"
+      }
+    ],
+    "en": [
+      {
+        "ext": "vtt",
+        "url": "https://example.com/en.vtt"
+      }
+    ]
+  },
+  "automatic_captions": {
+    "ja": [
+      {
+        "ext": "vtt",
+        "url": "https://example.com/auto.vtt"
+      }
+    ]
+  }
+}

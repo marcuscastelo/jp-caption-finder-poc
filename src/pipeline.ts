@@ -1,0 +1,126 @@
+import { createCaptionProber } from "./captions.js";
+import type { CaptionProbeResult, PipelineResult, ScoredVideo, SearchHit } from "./types.js";
+import { compareByBaseline, compareByHeuristic, scoreVideo } from "./scoring.js";
+import { mapLimit } from "./utils.js";
+import { createSearchProvider, type SearchProvider } from "./search.js";
+import type { CommandRunner } from "./command-runner.js";
+
+export interface PipelineOptions {
+  queries: string[];
+  topK: number;
+  maxVideos: number;
+  apiKey?: string;
+  fetchImpl?: typeof fetch;
+  commandRunner: CommandRunner;
+  searchProvider?: SearchProvider;
+  captionProber?: CaptionProberLike;
+  concurrency?: number;
+  logger?: (message: string) => void;
+}
+
+export interface CaptionProberLike {
+  probe(candidate: SearchHit): Promise<CaptionProbeResult>;
+}
+
+function mergeByVideoId(hits: SearchHit[]): SearchHit[] {
+  const seen = new Map<string, SearchHit>();
+
+  for (const hit of hits) {
+    const existing = seen.get(hit.videoId);
+    if (!existing) {
+      seen.set(hit.videoId, hit);
+      continue;
+    }
+
+    if (hit.sourceOrder < existing.sourceOrder) {
+      seen.set(hit.videoId, hit);
+    }
+  }
+
+  return Array.from(seen.values()).sort((a, b) => a.sourceOrder - b.sourceOrder);
+}
+
+async function collectSearchHits(
+  provider: SearchProvider,
+  queries: string[],
+  topK: number,
+  logger?: (message: string) => void
+): Promise<SearchHit[]> {
+  const perQueryHits: SearchHit[][] = [];
+
+  for (let queryIndex = 0; queryIndex < queries.length; queryIndex += 1) {
+    const query = queries[queryIndex]!;
+    logger?.(`[search] ${queryIndex + 1}/${queries.length} ${query}`);
+    const hits = await provider.search(query, { queryIndex, topK });
+    logger?.(`[search] ${queryIndex + 1}/${queries.length} -> ${hits.length} hits`);
+    perQueryHits.push(hits);
+  }
+
+  return mergeByVideoId(perQueryHits.flat());
+}
+
+export async function runPipeline(options: PipelineOptions): Promise<PipelineResult> {
+  options.logger?.(
+    `[pipeline] start queries=${options.queries.length} topK=${options.topK} maxVideos=${options.maxVideos}`
+  );
+  const searchProvider =
+    options.searchProvider ??
+    createSearchProvider({
+      apiKey: options.apiKey,
+      commandRunner: options.commandRunner,
+      fetchImpl: options.fetchImpl,
+      logger: options.logger,
+    });
+
+  const prober =
+    options.captionProber ??
+    createCaptionProber({
+      commandRunner: options.commandRunner,
+      logger: options.logger,
+    });
+  const searchHits = (await collectSearchHits(searchProvider, options.queries, options.topK, options.logger)).slice(
+    0,
+    options.maxVideos
+  );
+  options.logger?.(`[pipeline] unique candidates=${searchHits.length}`);
+  options.logger?.(`[probe] scoring ${searchHits.length} videos`);
+
+  const scoredVideos = await mapLimit(
+    searchHits,
+    options.concurrency ?? 3,
+    async (candidate) => scoreVideo(candidate, await prober.probe(candidate))
+  );
+  options.logger?.(`[probe] completed ${scoredVideos.length}/${searchHits.length} videos`);
+
+  const heuristicRanking = [...scoredVideos].sort(compareByHeuristic);
+  const baselineRanking = [...scoredVideos].sort(compareByBaseline);
+  options.logger?.("[rank] heuristic and baseline rankings ready");
+
+  const probeStats = scoredVideos.reduce(
+    (acc, video) => {
+      acc.total += 1;
+      if (video.probe.hasJp) {
+        acc.hasJp += 1;
+      }
+      if (video.probe.hasManualJp) {
+        acc.manualJp += 1;
+      }
+      if (video.probe.hasAutoJp) {
+        acc.autoJp += 1;
+      }
+      return acc;
+    },
+    { total: 0, hasJp: 0, manualJp: 0, autoJp: 0 }
+  );
+
+  return {
+    queries: options.queries,
+    topK: options.topK,
+    maxVideos: options.maxVideos,
+    candidates: searchHits,
+    scoredVideos,
+    heuristicRanking,
+    baselineRanking,
+    probeStats,
+  };
+}

@@ -1,0 +1,25 @@
+{
+  "entries": [
+    {
+      "id": "abc123",
+      "title": "海外生活 vlog",
+      "channel": "Kana Channel",
+      "duration": 120,
+      "webpage_url": "https://www.youtube.com/watch?v=abc123"
+    },
+    {
+      "id": "def456",
+      "title": "歌ってみた cover",
+      "channel": "Music JP",
+      "duration": 180,
+      "webpage_url": "https://www.youtube.com/watch?v=def456"
+    },
+    {
+      "id": "ghi789",
+      "title": "一日 密着",
+      "channel": "Story JP",
+      "duration": 240,
+      "webpage_url": "https://www.youtube.com/watch?v=ghi789"
+    }
+  ]
+}
