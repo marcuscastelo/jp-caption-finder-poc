@@ -30,16 +30,40 @@ function mergeByVideoId(hits: SearchHit[]): SearchHit[] {
   for (const hit of hits) {
     const existing = seen.get(hit.videoId);
     if (!existing) {
-      seen.set(hit.videoId, hit);
+      seen.set(hit.videoId, {
+        ...hit,
+        matchedQueries: [...hit.matchedQueries],
+        matchedQueryIndices: [...hit.matchedQueryIndices],
+      });
       continue;
     }
 
+    for (const [index, query] of hit.matchedQueryIndices.map((queryIndex, itemIndex) => [queryIndex, hit.matchedQueries[itemIndex] ?? hit.query] as const)) {
+      if (!existing.matchedQueryIndices.includes(index)) {
+        existing.matchedQueryIndices.push(index);
+        existing.matchedQueries.push(query);
+      }
+    }
+
     if (hit.sourceOrder < existing.sourceOrder) {
-      seen.set(hit.videoId, hit);
+      seen.set(hit.videoId, {
+        ...hit,
+        matchedQueries: existing.matchedQueries,
+        matchedQueryIndices: existing.matchedQueryIndices,
+      });
     }
   }
 
-  return Array.from(seen.values()).sort((a, b) => a.sourceOrder - b.sourceOrder);
+  return Array.from(seen.values())
+    .map((hit) => ({
+      ...hit,
+      matchedQueries: hit.matchedQueries
+        .map((query, index) => ({ query, queryIndex: hit.matchedQueryIndices[index] ?? hit.queryIndex }))
+        .sort((a, b) => a.queryIndex - b.queryIndex)
+        .map((entry) => entry.query),
+      matchedQueryIndices: [...hit.matchedQueryIndices].sort((a, b) => a - b),
+    }))
+    .sort((a, b) => a.sourceOrder - b.sourceOrder);
 }
 
 async function collectSearchHits(

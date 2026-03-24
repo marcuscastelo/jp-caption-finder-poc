@@ -17,6 +17,8 @@ const baseCandidate: SearchHit = {
   webpageUrl: "https://www.youtube.com/watch?v=good",
   query: "vlog 日本",
   queryIndex: 0,
+  matchedQueries: ["vlog 日本"],
+  matchedQueryIndices: [0],
   searchRank: 0,
   sourceOrder: 0,
   source: "yt-dlp",

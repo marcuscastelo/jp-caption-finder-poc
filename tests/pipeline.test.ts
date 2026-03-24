@@ -15,6 +15,8 @@ test("pipeline builds raw, filtered and full rankings with hard filters applied"
       webpageUrl: "https://www.youtube.com/watch?v=good",
       query: "vlog 日本",
       queryIndex: 0,
+      matchedQueries: ["vlog 日本"],
+      matchedQueryIndices: [0],
       searchRank: 0,
       sourceOrder: 0,
       source: "yt-dlp",
@@ -26,6 +28,8 @@ test("pipeline builds raw, filtered and full rankings with hard filters applied"
       webpageUrl: "https://www.youtube.com/watch?v=learning",
       query: "vlog 日本",
       queryIndex: 0,
+      matchedQueries: ["vlog 日本"],
+      matchedQueryIndices: [0],
       searchRank: 1,
       sourceOrder: 1,
       source: "yt-dlp",
@@ -37,6 +41,8 @@ test("pipeline builds raw, filtered and full rankings with hard filters applied"
       webpageUrl: "https://www.youtube.com/watch?v=good",
       query: "海外生活 日本人",
       queryIndex: 1,
+      matchedQueries: ["海外生活 日本人"],
+      matchedQueryIndices: [1],
       searchRank: 0,
       sourceOrder: 1000,
       source: "yt-dlp",
@@ -130,6 +136,8 @@ test("pipeline builds raw, filtered and full rankings with hard filters applied"
   });
 
   equal(result.candidates.length, 2);
+  equal(result.candidates[0]?.matchedQueries.join("|"), "vlog 日本|海外生活 日本人");
+  equal(result.candidates[0]?.matchedQueryIndices.join("|"), "0|1");
   equal(result.rawBaselineRanking[0]?.videoId, "good");
   equal(result.rawBaselineRanking[1]?.videoId, "learning");
   equal(result.filteredBaselineRanking.length, 1);

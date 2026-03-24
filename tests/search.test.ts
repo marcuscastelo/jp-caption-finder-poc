@@ -16,6 +16,8 @@ test("yt-dlp search provider parses fixture results", async () => {
 
   equal(hits.length, 3);
   equal(hits[0]?.videoId, "abc123");
+  deepEqual(hits[0]?.matchedQueries, ["vlog 日本"]);
+  deepEqual(hits[0]?.matchedQueryIndices, [0]);
   equal(hits[0]?.source, "yt-dlp");
   equal(hits[1]?.title, "歌ってみた cover");
   ok((hits[2]?.durationSeconds ?? 0) > 0);
@@ -83,6 +85,8 @@ test("YouTube API provider uses search and video details", async () => {
 
   equal(hits.length, 1);
   equal(hits[0]?.videoId, "api123");
+  deepEqual(hits[0]?.matchedQueries, ["vlog 日本"]);
+  deepEqual(hits[0]?.matchedQueryIndices, [1]);
   equal(hits[0]?.channelTitle, "API Channel");
   equal(hits[0]?.durationSeconds, 123);
 });

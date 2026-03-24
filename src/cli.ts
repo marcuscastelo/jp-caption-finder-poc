@@ -7,6 +7,8 @@ import { loadEnvFile } from "./env.js";
 import { buildReviewDeck, collectReviewLabels } from "./review.js";
 import { buildEvaluationReport, computePrecisionAt10, computeTop10TypeMix } from "./eval.js";
 import { isNegativeContentType, isPositiveContentType } from "./scoring.js";
+import { buildPreviewReport, renderPreviewReport } from "./preview.js";
+import { parseArgs, resolveQueries } from "./cli-options.js";
 import {
   labelsFromDataset,
   loadReviewDataset,
@@ -14,18 +16,6 @@ import {
   saveReviewDataset,
   saveRunSnapshot,
 } from "./storage.js";
-
-interface ParsedArgs {
-  queries: string[];
-  topK: number;
-  maxVideos: number;
-  review: boolean;
-  captionDebug: boolean;
-  apiKey?: string;
-  help: boolean;
-}
-
-const DEFAULT_QUERIES = ["vlog 日本", "海外生活 日本人", "一日 密着", "日本 生活 vlog"];
 type DisplayVideo = ScoredVideo & { label: string };
 
 function createLogger() {
@@ -38,85 +28,17 @@ function printUsage(): void {
   console.log(`jp-caption-finder
 
 Usage:
-  jp-caption-finder [--query "text"]... [--top-k 30] [--max-videos 100] [--no-review] [--caption-debug] [--api-key KEY]
+  jp-caption-finder [--mode eval|preview] [--query "text"]... [--top-k 30] [--max-videos 300] [--preview-quality strict|balanced] [--no-review] [--caption-debug] [--api-key KEY]
 
 Examples:
-  jp-caption-finder --query "vlog 日本" --query "海外生活 日本人"
-  jp-caption-finder --top-k 20 --max-videos 60
+  jp-caption-finder --mode preview
+  jp-caption-finder --mode=preview --preview-quality balanced --query "vlog 日本" --query "海外生活 日本人"
+  jp-caption-finder --mode eval --top-k 20 --max-videos 60
 
 Environment:
   YOUTUBE_API_KEY=...
   cookies.txt in the project root is picked up automatically, or set YTDLP_COOKIES_FILE=/path/to/cookies.txt
 `);
-}
-
-function parseArgs(argv: string[]): ParsedArgs {
-  const queries: string[] = [];
-  let topK = 30;
-  let maxVideos = 100;
-  let review = true;
-  let captionDebug = false;
-  let apiKey = process.env.YOUTUBE_API_KEY;
-  let help = false;
-
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index]!;
-    if (arg === "--help" || arg === "-h") {
-      help = true;
-      continue;
-    }
-    if (arg === "--no-review") {
-      review = false;
-      continue;
-    }
-    if (arg === "--review") {
-      review = true;
-      continue;
-    }
-    if (arg === "--caption-debug") {
-      captionDebug = true;
-      continue;
-    }
-    if (arg === "--query") {
-      const value = argv[index + 1];
-      if (value) {
-        queries.push(value);
-        index += 1;
-      }
-      continue;
-    }
-    if (arg === "--top-k") {
-      const value = Number(argv[index + 1]);
-      if (Number.isFinite(value) && value > 0) {
-        topK = Math.floor(value);
-      }
-      index += 1;
-      continue;
-    }
-    if (arg === "--max-videos") {
-      const value = Number(argv[index + 1]);
-      if (Number.isFinite(value) && value > 0) {
-        maxVideos = Math.floor(value);
-      }
-      index += 1;
-      continue;
-    }
-    if (arg === "--api-key") {
-      apiKey = argv[index + 1] || apiKey;
-      index += 1;
-      continue;
-    }
-  }
-
-  return {
-    queries,
-    topK,
-    maxVideos,
-    review,
-    captionDebug,
-    apiKey,
-    help,
-  };
 }
 
 function formatNullableFlag(value: boolean | null): string {
@@ -249,33 +171,13 @@ function decorateForSnapshot(
   });
 }
 
-async function main(): Promise<number> {
-  loadEnvFile();
-  const args = parseArgs(process.argv.slice(2));
-  if (args.help) {
-    printUsage();
-    return 0;
-  }
-
-  const queries = args.queries.length > 0 ? args.queries : DEFAULT_QUERIES;
-  const commandRunner = createSpawnCommandRunner();
-  const reviewEnabled = args.review && Boolean(process.stdin?.isTTY);
-  const log = createLogger();
-
-  log(
-    `[cli] start queries=${queries.length} topK=${args.topK} maxVideos=${args.maxVideos} review=${reviewEnabled ? "on" : "off"}`
-  );
-
-  const result = await runPipeline({
-    queries,
-    topK: args.topK,
-    maxVideos: args.maxVideos,
-    apiKey: args.apiKey,
-    commandRunner,
-    logger: log,
-    captionDebug: args.captionDebug,
-  });
-
+async function runEvalMode(
+  result: Awaited<ReturnType<typeof runPipeline>>,
+  queries: string[],
+  args: ReturnType<typeof parseArgs>,
+  reviewEnabled: boolean,
+  log: (message: string) => void
+): Promise<number> {
   const rawTop10 = result.rawBaselineRanking.slice(0, 10);
   const filteredTop10 = result.filteredBaselineRanking.slice(0, 10);
   const fullTop10 = result.fullSystemRanking.slice(0, 10);
@@ -406,6 +308,46 @@ async function main(): Promise<number> {
   log(`[storage] run snapshot saved ${snapshotPath}`);
 
   return 0;
+}
+
+async function main(): Promise<number> {
+  loadEnvFile();
+  const args = parseArgs(process.argv.slice(2));
+  if (args.help) {
+    printUsage();
+    return 0;
+  }
+
+  const queries = resolveQueries(args.queries);
+  const commandRunner = createSpawnCommandRunner();
+  const reviewEnabled = args.review && Boolean(process.stdin?.isTTY);
+  const log = createLogger();
+
+  log(
+    `[cli] start mode=${args.mode} queries=${queries.length} topK=${args.topK} maxVideos=${args.maxVideos} review=${reviewEnabled ? "on" : "off"} preview_quality=${args.previewQuality}`
+  );
+
+  const result = await runPipeline({
+    queries,
+    topK: args.topK,
+    maxVideos: args.maxVideos,
+    apiKey: args.apiKey,
+    commandRunner,
+    logger: log,
+    captionDebug: args.captionDebug,
+  });
+
+  if (args.mode === "preview") {
+    const previewReport = buildPreviewReport(result, args.previewQuality);
+    log(
+      `[preview] quality=${previewReport.quality} unique_high_confidence=${previewReport.uniqueHighConfidenceCount}/${previewReport.totalCandidates} coverage_at_3=${previewReport.coverageAt3Count}/${previewReport.sections.length}`
+    );
+    console.log(`Queries: ${queries.join(" | ")}`);
+    console.log(renderPreviewReport(previewReport));
+    return 0;
+  }
+
+  return runEvalMode(result, queries, args, reviewEnabled, log);
 }
 
 void main().catch((error: unknown) => {

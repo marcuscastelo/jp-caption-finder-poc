@@ -32,6 +32,8 @@ export interface SearchHit {
   webpageUrl: string;
   query: string;
   queryIndex: number;
+  matchedQueries: string[];
+  matchedQueryIndices: number[];
   searchRank: number;
   sourceOrder: number;
   source: SearchSource;
