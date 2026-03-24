@@ -112,6 +112,21 @@ test("yt-dlp calls receive cookies file when configured", async () => {
           };
         }
 
+        if (args.includes("--list-subs")) {
+          return {
+            exitCode: 0,
+            stdout: [
+              "[info] Available subtitles for abc123:",
+              "Language Name Formats",
+              "ja       Japanese vtt, ttml",
+              "[info] Available automatic captions for abc123:",
+              "Language Name Formats",
+              "en       English vtt, ttml",
+            ].join("\n"),
+            stderr: "",
+          };
+        }
+
         if (args.includes("--write-subs") || args.includes("--write-auto-subs")) {
           const outputIndex = args.indexOf("--output");
           const outputTemplate = outputIndex >= 0 ? args[outputIndex + 1] : undefined;

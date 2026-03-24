@@ -19,6 +19,7 @@ interface ParsedArgs {
   topK: number;
   maxVideos: number;
   review: boolean;
+  captionDebug: boolean;
   apiKey?: string;
   help: boolean;
 }
@@ -36,7 +37,7 @@ function printUsage(): void {
   console.log(`jp-caption-finder
 
 Usage:
-  jp-caption-finder [--query "text"]... [--top-k 30] [--max-videos 100] [--no-review] [--api-key KEY]
+  jp-caption-finder [--query "text"]... [--top-k 30] [--max-videos 100] [--no-review] [--caption-debug] [--api-key KEY]
 
 Examples:
   jp-caption-finder --query "vlog 日本" --query "海外生活 日本人"
@@ -53,6 +54,7 @@ function parseArgs(argv: string[]): ParsedArgs {
   let topK = 30;
   let maxVideos = 100;
   let review = true;
+  let captionDebug = false;
   let apiKey = process.env.YOUTUBE_API_KEY;
   let help = false;
 
@@ -68,6 +70,10 @@ function parseArgs(argv: string[]): ParsedArgs {
     }
     if (arg === "--review") {
       review = true;
+      continue;
+    }
+    if (arg === "--caption-debug") {
+      captionDebug = true;
       continue;
     }
     if (arg === "--query") {
@@ -106,17 +112,34 @@ function parseArgs(argv: string[]): ParsedArgs {
     topK,
     maxVideos,
     review,
+    captionDebug,
     apiKey,
     help,
   };
 }
 
+function formatNullableFlag(value: boolean | null): string {
+  if (value === true) {
+    return "yes";
+  }
+  if (value === false) {
+    return "no";
+  }
+  return "unknown";
+}
+
 function formatManual(video: ScoredVideo): string {
-  if (video.probe.hasManualJp) {
+  if (video.probe.japaneseCaptionKind === "both") {
+    return "both";
+  }
+  if (video.probe.japaneseCaptionKind === "manual") {
     return "manual";
   }
-  if (video.probe.hasAutoJp) {
+  if (video.probe.japaneseCaptionKind === "auto") {
     return "auto";
+  }
+  if (video.probe.japaneseCaptionKind === "unknown") {
+    return "unknown";
   }
   return "-";
 }
@@ -137,7 +160,7 @@ function createVideoTableColumns(): TableColumn<DisplayVideo>[] {
     },
     {
       header: "has_jp",
-      value: (video) => (video.probe.hasJp ? "yes" : "no"),
+      value: (video) => formatNullableFlag(video.probe.hasJapaneseCaptions),
     },
     {
       header: "manual",
@@ -145,11 +168,11 @@ function createVideoTableColumns(): TableColumn<DisplayVideo>[] {
     },
     {
       header: "density",
-      value: (video) => formatDecimal(video.probe.speechDensity, 3),
+      value: (video) => formatDecimal(video.probe.speechDensity ?? undefined, 3),
     },
     {
       header: "avg_chars",
-      value: (video) => formatDecimal(video.probe.averageCharsPerLine, 1),
+      value: (video) => formatDecimal(video.probe.averageCharsPerLine ?? undefined, 1),
     },
     {
       header: "score",
@@ -229,6 +252,7 @@ async function main(): Promise<number> {
     apiKey: args.apiKey,
     commandRunner,
     logger: log,
+    captionDebug: args.captionDebug,
   });
 
   const rawTop10 = result.rawBaselineRanking.slice(0, 10);
@@ -267,15 +291,20 @@ async function main(): Promise<number> {
     raw: rawMetric,
     filtered: filteredMetric,
     full: fullMetric,
-    captionDetectionRate: result.probeStats.total > 0 ? result.probeStats.hasJp / result.probeStats.total : 0,
+    captionDetectionRate:
+      result.probeStats.total > 0 ? result.probeStats.hasJapaneseCaptions / result.probeStats.total : 0,
     removalRate: result.candidates.length > 0 ? result.filteredOutCount / result.candidates.length : 0,
     top10TypeMix: computeTop10TypeMix(result.fullSystemRanking),
   });
 
   console.log(`Queries: ${queries.join(" | ")}`);
   console.log(`Candidates collected: ${result.candidates.length}`);
+  console.log(`Caption probe status: ok=${result.probeStats.ok}, error=${result.probeStats.error}, unknown=${result.probeStats.unknown}`);
   console.log(
-    `Captions: ${result.probeStats.hasJp}/${result.probeStats.total} JP, ${result.probeStats.manualJp} manual, ${result.probeStats.autoJp} auto`
+    `Captions: ${result.probeStats.hasJapaneseCaptions}/${result.probeStats.total} JP, ${result.probeStats.japaneseManualCount} manual, ${result.probeStats.japaneseAutoCount} auto`
+  );
+  console.log(
+    `Caption states: non_japanese=${result.probeStats.captionsNonJapaneseCount}, no_captions=${result.probeStats.noCaptionsCount}, unknown=${result.probeStats.captionsUnknownCount}`
   );
   console.log(`Hard-filtered: ${result.filteredOutCount}/${result.candidates.length}`);
 
@@ -287,6 +316,21 @@ async function main(): Promise<number> {
     `[eval] raw_p10=${formatDecimal(rawMetric.precisionAt10 * 100, 1)}% filtered_p10=${formatDecimal(filteredMetric.precisionAt10 * 100, 1)}% full_p10=${formatDecimal(fullMetric.precisionAt10 * 100, 1)}% removal_rate=${formatDecimal(evaluation.removalRate * 100, 1)}% verdict=${evaluation.verdict}`
   );
   console.log("\nEvaluation");
+  console.log(
+    `Caption probe ok rate: ${formatDecimal((result.probeStats.ok / Math.max(result.probeStats.total, 1)) * 100, 1)}%`
+  );
+  console.log(
+    `Caption probe error rate: ${formatDecimal((result.probeStats.error / Math.max(result.probeStats.total, 1)) * 100, 1)}%`
+  );
+  console.log(
+    `Caption probe unknown rate: ${formatDecimal((result.probeStats.unknown / Math.max(result.probeStats.total, 1)) * 100, 1)}%`
+  );
+  if (!evaluation.validRun) {
+    console.log(
+      `[eval] INVALID_RUN: ${evaluation.invalidReason ?? "caption detection rate too low"}`
+    );
+    console.log("Diagnostic metrics below are not trustworthy.");
+  }
   console.log(
     `Raw baseline precision@10: ${formatDecimal(rawMetric.precisionAt10 * 100, 1)}% (${rawMetric.labeledCount}/${rawMetric.evaluatedCount} labeled)`
   );

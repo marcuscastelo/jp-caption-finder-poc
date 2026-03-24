@@ -21,9 +21,13 @@ const baseCandidate: SearchHit = {
 };
 
 const probe: CaptionProbeResult = {
-  hasJp: true,
-  hasManualJp: true,
-  hasAutoJp: false,
+  status: "ok",
+  captionState: "captions_japanese_manual",
+  hasAnyCaptions: true,
+  hasJapaneseCaptions: true,
+  manualJapaneseCaptions: true,
+  autoJapaneseCaptions: false,
+  japaneseCaptionKind: "manual",
   availableLanguages: ["ja"],
   durationSeconds: 120,
   lines: 3,
@@ -34,22 +38,24 @@ const probe: CaptionProbeResult = {
   transcriptSample: "今日は東京に行きます。",
 };
 
-test("classifier detects expected content types with precedence", () => {
+test("classifier keeps weak vlog titles as unknown and respects precedence", () => {
   equal(classifyContentType("Japanese Listening Practice VLOG"), "learning");
   equal(classifyContentType("歌ってみた cover MV"), "music");
   equal(classifyContentType("Tokyo travel vlog cinematic 4K"), "travel_aesthetic");
   equal(classifyContentType("なぜ東京で暮らすのか話す"), "thinking_narrative");
-  equal(classifyContentType("一人暮らしの休日VLOG"), "vlog_personal");
+  equal(classifyContentType("日常VLOG 一日ルーティン"), "vlog_personal");
+  equal(classifyContentType("Tokyo Vlog"), "unknown");
   equal(classifyContentType("私"), "unknown");
 });
 
-test("average chars normalization penalizes short lines and saturates high values", () => {
+test("average chars normalization stays nullable and saturates high values", () => {
+  equal(normalizeAverageChars(null), null);
   equal(normalizeAverageChars(4), -1 / 6);
   equal(normalizeAverageChars(18), 1);
   equal(normalizeAverageChars(30), 1);
 });
 
-test("hard filters remove learning and music, while positive types outrank travel", () => {
+test("hard filters remove learning and music, while unknown caption info is not treated as zero/false", () => {
   const thinking = scoreVideo(
     { ...baseCandidate, videoId: "thinking", title: "なぜ日本で暮らすのか話す" },
     { ...probe, averageCharsPerLine: 14 }
@@ -70,6 +76,24 @@ test("hard filters remove learning and music, while positive types outrank trave
     { ...baseCandidate, videoId: "music", title: "歌ってみた cover" },
     probe
   );
+  const unknownCaptionProbe = scoreVideo(
+    { ...baseCandidate, videoId: "unknown", title: "日常VLOG 一日ルーティン" },
+    {
+      ...probe,
+      status: "error",
+      captionState: "captions_unknown",
+      hasAnyCaptions: null,
+      hasJapaneseCaptions: null,
+      manualJapaneseCaptions: null,
+      autoJapaneseCaptions: null,
+      japaneseCaptionKind: "unknown",
+      lines: null,
+      totalChars: null,
+      averageCharsPerLine: null,
+      speechDensity: null,
+      secondsPerLine: null,
+    }
+  );
 
   ok(thinking.score > vlog.score);
   ok(vlog.score > travel.score);
@@ -77,4 +101,6 @@ test("hard filters remove learning and music, while positive types outrank trave
   equal(music.isHardFiltered, true);
   ok(isHardFilteredContentType(learning.contentType));
   ok(isHardFilteredContentType(music.contentType));
+  equal(unknownCaptionProbe.avgCharsNormalized, null);
+  ok(unknownCaptionProbe.score < vlog.score);
 });

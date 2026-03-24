@@ -54,9 +54,13 @@ test("pipeline builds raw, filtered and full rankings with hard filters applied"
     async probe(candidate): Promise<CaptionProbeResult> {
       if (candidate.videoId === "good") {
         return {
-          hasJp: true,
-          hasManualJp: true,
-          hasAutoJp: false,
+          status: "ok",
+          captionState: "captions_japanese_manual",
+          hasAnyCaptions: true,
+          hasJapaneseCaptions: true,
+          manualJapaneseCaptions: true,
+          autoJapaneseCaptions: false,
+          japaneseCaptionKind: "manual",
           availableLanguages: ["ja"],
           downloadedLanguage: "ja",
           downloadedKind: "manual",
@@ -71,9 +75,13 @@ test("pipeline builds raw, filtered and full rankings with hard filters applied"
       }
 
       return {
-        hasJp: true,
-        hasManualJp: true,
-        hasAutoJp: false,
+        status: "ok",
+        captionState: "captions_japanese_manual",
+        hasAnyCaptions: true,
+        hasJapaneseCaptions: true,
+        manualJapaneseCaptions: true,
+        autoJapaneseCaptions: false,
+        japaneseCaptionKind: "manual",
         availableLanguages: ["ja"],
         downloadedLanguage: "ja",
         downloadedKind: "manual",
@@ -109,5 +117,6 @@ test("pipeline builds raw, filtered and full rankings with hard filters applied"
   equal(result.filteredBaselineRanking.length, 1);
   equal(result.fullSystemRanking[0]?.videoId, "good");
   equal(result.filteredOutCount, 1);
-  ok(result.probeStats.hasJp >= 2);
+  equal(result.probeStats.ok, 2);
+  ok(result.probeStats.hasJapaneseCaptions >= 2);
 });

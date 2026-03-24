@@ -55,8 +55,10 @@ function buildStoredReviewLabel(video: ReviewDeckEntry, label: ReviewLabel, upda
     label,
     updatedAt,
     features: {
-      hasJp: video.probe.hasJp,
-      manual: video.probe.hasManualJp,
+      hasJapaneseCaptions: video.probe.hasJapaneseCaptions,
+      manualJapaneseCaptions: video.probe.manualJapaneseCaptions,
+      captionProbeStatus: video.probe.status,
+      captionState: video.probe.captionState,
       density: video.probe.speechDensity,
       avgChars: video.probe.averageCharsPerLine,
       contentType: video.contentType,
@@ -105,9 +107,15 @@ export interface RunSnapshotOptions {
   reviewDeck: ReviewDeckEntry[];
   probeStats: {
     total: number;
-    hasJp: number;
-    manualJp: number;
-    autoJp: number;
+    ok: number;
+    error: number;
+    unknown: number;
+    hasJapaneseCaptions: number;
+    japaneseManualCount: number;
+    japaneseAutoCount: number;
+    captionsNonJapaneseCount: number;
+    noCaptionsCount: number;
+    captionsUnknownCount: number;
   };
   filteredOutCount: number;
   evaluation: unknown;

@@ -1,7 +1,7 @@
 import { test } from "node:test";
-import { equal, ok } from "node:assert/strict";
+import { equal, match, ok } from "node:assert/strict";
 import type { CommandRunner } from "../src/command-runner.js";
-import { createCaptionProber } from "../src/captions.js";
+import { createCaptionProber, parseListSubsOutput } from "../src/captions.js";
 import type { SearchHit } from "../src/types.js";
 import { createFixtureCommandRunner, readFixture } from "./helpers.js";
 
@@ -20,35 +20,88 @@ const candidate: SearchHit = {
   source: "yt-dlp",
 };
 
-test("caption prober extracts manual/auto availability and transcript stats", async () => {
+const LIST_SUBS_WITH_MANUAL_AND_AUTO = `
+[info] Available subtitles for abc123:
+Language Name                    Formats
+en       English                 vtt, ttml
+ja-JP    Japanese                vtt, ttml
+[info] Available automatic captions for abc123:
+Language Name                    Formats
+ja-orig  Japanese (Original)     vtt, ttml
+`;
+
+const LIST_SUBS_NO_CAPTIONS = `
+abc123 has no subtitles
+abc123 has no automatic captions
+`;
+
+test("list-subs parser detects japanese manual and auto tracks conservatively", () => {
+  const parsed = parseListSubsOutput(LIST_SUBS_WITH_MANUAL_AND_AUTO);
+
+  equal(parsed.status, "ok");
+  equal(parsed.hasAnyCaptions, true);
+  equal(parsed.hasJapaneseCaptions, true);
+  equal(parsed.manualJapaneseCaptions, true);
+  equal(parsed.autoJapaneseCaptions, true);
+  equal(parsed.japaneseCaptionKind, "both");
+  equal(parsed.captionState, "captions_japanese_manual");
+  ok(parsed.availableLanguages.includes("ja-JP"));
+  ok(parsed.availableLanguages.includes("ja-orig"));
+});
+
+test("caption prober extracts nullable caption features without collapsing unknowns", async () => {
   const runner = createFixtureCommandRunner({
     searchJson: "{}",
-    videoInfoJson: await readFixture("yt-dlp-video-info.json"),
+    listSubsOutput: LIST_SUBS_WITH_MANUAL_AND_AUTO,
     transcriptText: await readFixture("sample.vtt"),
   });
 
   const prober = createCaptionProber({ commandRunner: runner });
   const probe = await prober.probe(candidate);
 
-  ok(probe.hasJp);
-  ok(probe.hasManualJp);
-  ok(probe.hasAutoJp);
+  equal(probe.status, "ok");
+  equal(probe.hasJapaneseCaptions, true);
+  equal(probe.manualJapaneseCaptions, true);
+  equal(probe.autoJapaneseCaptions, true);
+  equal(probe.japaneseCaptionKind, "both");
   equal(probe.downloadedKind, "manual");
   equal(probe.lines, 3);
-  equal(probe.totalChars > 0, true);
-  ok(probe.speechDensity > 0);
-  ok((probe.availableLanguages ?? []).includes("ja"));
+  equal(probe.totalChars !== null && probe.totalChars > 0, true);
+  ok((probe.speechDensity ?? 0) > 0);
+  ok((probe.availableLanguages ?? []).includes("ja-JP"));
 });
 
-test("caption prober keeps going when yt-dlp metadata lookup fails", async () => {
+test("caption prober returns explicit absence when list-subs confirms no captions", async () => {
+  const runner = createFixtureCommandRunner({
+    searchJson: "{}",
+    listSubsOutput: LIST_SUBS_NO_CAPTIONS,
+    transcriptText: "",
+  });
+
+  const prober = createCaptionProber({ commandRunner: runner });
+  const probe = await prober.probe(candidate);
+
+  equal(probe.status, "ok");
+  equal(probe.captionState, "no_captions");
+  equal(probe.hasAnyCaptions, false);
+  equal(probe.hasJapaneseCaptions, false);
+  equal(probe.japaneseCaptionKind, null);
+  equal(probe.lines, null);
+  equal(probe.speechDensity, null);
+});
+
+test("caption prober keeps probe failures as error/unknown instead of false/zero", async () => {
   const runner: CommandRunner = {
     async run(command, args) {
       if (command !== "yt-dlp") {
         throw new Error(`Unexpected command: ${command}`);
       }
 
-      if (args.includes("--dump-single-json")) {
-        throw new Error("yt-dlp metadata failed");
+      if (args.includes("--list-subs")) {
+        const error = new Error("yt-dlp list-subs failed") as Error & { stdout?: string; stderr?: string };
+        error.stdout = "";
+        error.stderr = "HTTP Error 429";
+        throw error;
       }
 
       throw new Error(`Unexpected yt-dlp args: ${args.join(" ")}`);
@@ -58,9 +111,11 @@ test("caption prober keeps going when yt-dlp metadata lookup fails", async () =>
   const prober = createCaptionProber({ commandRunner: runner });
   const probe = await prober.probe(candidate);
 
-  equal(probe.hasJp, false);
-  equal(probe.hasManualJp, false);
-  equal(probe.hasAutoJp, false);
-  equal(probe.lines, 0);
-  equal(probe.durationSeconds, 120);
+  equal(probe.status, "error");
+  equal(probe.captionState, "captions_unknown");
+  equal(probe.hasJapaneseCaptions, null);
+  equal(probe.manualJapaneseCaptions, null);
+  equal(probe.lines, null);
+  equal(probe.speechDensity, null);
+  match(probe.errorMessage ?? "", /list-subs failed/i);
 });

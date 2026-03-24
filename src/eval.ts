@@ -77,15 +77,22 @@ export function buildEvaluationReport(options: {
   const deltaFilter = options.filtered.precisionAt10 - options.raw.precisionAt10;
   const deltaRanking = options.full.precisionAt10 - options.filtered.precisionAt10;
   const deltaTotal = options.full.precisionAt10 - options.raw.precisionAt10;
+  const validRun = options.captionDetectionRate >= 0.5;
+  const invalidReason = validRun
+    ? undefined
+    : `caption detection rate too low (${(options.captionDetectionRate * 100).toFixed(1)}%)`;
 
   const pass =
+    validRun &&
     options.full.precisionAt10 >= 0.6 &&
     options.filtered.precisionAt10 > options.raw.precisionAt10 &&
     options.full.precisionAt10 >= options.filtered.precisionAt10;
 
-  const verdict = pass
-    ? "GO: full system reached the target precision and improved over raw + filtered baselines."
-    : "NO-GO: ranking or filtering still is not strong enough to hit the v2 target.";
+  const verdict = !validRun
+    ? `INVALID_RUN: ${invalidReason}. Reason: subtitle probe regression or incompatible candidate set.`
+    : pass
+      ? "GO: full system reached the target precision and improved over raw + filtered baselines."
+      : "NO-GO: ranking or filtering still is not strong enough to hit the v2 target.";
 
   return {
     raw: options.raw,
@@ -98,6 +105,8 @@ export function buildEvaluationReport(options: {
     removalRate: options.removalRate,
     falsePositiveRate: options.full.labeledCount > 0 ? options.full.falsePositiveRate : undefined,
     top10TypeMix: options.top10TypeMix,
+    validRun,
+    invalidReason,
     pass,
     verdict,
   };

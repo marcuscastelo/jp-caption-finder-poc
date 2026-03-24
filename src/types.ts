@@ -1,6 +1,14 @@
 export type ReviewLabel = "GOOD" | "MID" | "BAD";
 
 export type CaptionKind = "manual" | "auto" | "mixed" | "unknown";
+export type JapaneseCaptionKind = "manual" | "auto" | "both" | "unknown";
+export type CaptionProbeStatus = "ok" | "error" | "unknown";
+export type CaptionState =
+  | "no_captions"
+  | "captions_non_japanese"
+  | "captions_japanese_manual"
+  | "captions_japanese_auto"
+  | "captions_unknown";
 
 export type SearchSource = "youtube-api" | "yt-dlp";
 
@@ -33,18 +41,24 @@ export interface CaptionTrackSummary {
 }
 
 export interface CaptionProbeResult {
-  hasJp: boolean;
-  hasManualJp: boolean;
-  hasAutoJp: boolean;
+  status: CaptionProbeStatus;
+  captionState: CaptionState;
+  hasAnyCaptions: boolean | null;
+  hasJapaneseCaptions: boolean | null;
+  manualJapaneseCaptions: boolean | null;
+  autoJapaneseCaptions: boolean | null;
+  japaneseCaptionKind: JapaneseCaptionKind | null;
   availableLanguages: string[];
   downloadedLanguage?: string;
   downloadedKind?: CaptionKind;
+  rawSource?: string;
+  errorMessage?: string;
   durationSeconds?: number;
-  lines: number;
-  totalChars: number;
-  averageCharsPerLine: number;
-  speechDensity: number;
-  secondsPerLine: number;
+  lines: number | null;
+  totalChars: number | null;
+  averageCharsPerLine: number | null;
+  speechDensity: number | null;
+  secondsPerLine: number | null;
   transcriptSample?: string;
 }
 
@@ -54,7 +68,7 @@ export interface ScoredVideo extends SearchHit {
   contentType: ContentType;
   isHardFiltered: boolean;
   hardFilterReason?: "learning" | "music";
-  avgCharsNormalized: number;
+  avgCharsNormalized: number | null;
 }
 
 export interface PipelineResult {
@@ -68,9 +82,15 @@ export interface PipelineResult {
   fullSystemRanking: ScoredVideo[];
   probeStats: {
     total: number;
-    hasJp: number;
-    manualJp: number;
-    autoJp: number;
+    ok: number;
+    error: number;
+    unknown: number;
+    hasJapaneseCaptions: number;
+    japaneseManualCount: number;
+    japaneseAutoCount: number;
+    captionsNonJapaneseCount: number;
+    noCaptionsCount: number;
+    captionsUnknownCount: number;
   };
   filteredOutCount: number;
 }
@@ -96,6 +116,8 @@ export interface EvaluationReport {
   removalRate: number;
   falsePositiveRate?: number;
   top10TypeMix: Record<ContentType, number>;
+  validRun: boolean;
+  invalidReason?: string;
   pass: boolean;
   verdict: string;
 }
@@ -113,10 +135,12 @@ export interface StoredReviewLabel {
   label: ReviewLabel;
   updatedAt: string;
   features: {
-    hasJp: boolean;
-    manual: boolean;
-    density: number;
-    avgChars: number;
+    hasJapaneseCaptions: boolean | null;
+    manualJapaneseCaptions: boolean | null;
+    captionProbeStatus: CaptionProbeStatus;
+    captionState: CaptionState;
+    density: number | null;
+    avgChars: number | null;
     contentType: ContentType;
   };
 }

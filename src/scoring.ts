@@ -41,17 +41,37 @@ const THINKING_PATTERNS = [
   /なぜ/i,
 ];
 
-const VLOG_PATTERNS = [
+const VLOG_SUPPORT_PATTERNS = [
   /\bvlog\b/i,
   /一日/i,
+  /密着/i,
   /日常/i,
-  /ルーティン/i,
   /暮らし/i,
   /生活/i,
+  /ルーティン/i,
 ];
+
+const STRONG_VLOG_PATTERNS = [/一日.*密着/i, /密着.*一日/i];
 
 function matchesAny(value: string, patterns: RegExp[]): boolean {
   return patterns.some((pattern) => pattern.test(value));
+}
+
+function countMatches(value: string, patterns: RegExp[]): number {
+  return patterns.reduce((count, pattern) => count + Number(pattern.test(value)), 0);
+}
+
+function compareNullableNumberDesc(a: number | null, b: number | null): number {
+  if (a === b) {
+    return 0;
+  }
+  if (a === null) {
+    return 1;
+  }
+  if (b === null) {
+    return -1;
+  }
+  return b - a;
 }
 
 export function classifyContentType(title: string): ContentType {
@@ -73,7 +93,7 @@ export function classifyContentType(title: string): ContentType {
     return "thinking_narrative";
   }
 
-  if (matchesAny(normalized, VLOG_PATTERNS)) {
+  if (matchesAny(normalized, STRONG_VLOG_PATTERNS) || countMatches(normalized, VLOG_SUPPORT_PATTERNS) >= 2) {
     return "vlog_personal";
   }
 
@@ -84,9 +104,9 @@ export function isHardFilteredContentType(contentType: ContentType): contentType
   return contentType === "learning" || contentType === "music";
 }
 
-export function normalizeAverageChars(averageCharsPerLine: number): number {
-  if (!Number.isFinite(averageCharsPerLine)) {
-    return 0;
+export function normalizeAverageChars(averageCharsPerLine: number | null): number | null {
+  if (averageCharsPerLine === null || !Number.isFinite(averageCharsPerLine)) {
+    return null;
   }
 
   return clamp((averageCharsPerLine - 6) / 12, -1, 1);
@@ -114,10 +134,10 @@ export function scoreVideo(candidate: SearchHit, probe: CaptionProbeResult): Sco
   const avgCharsNormalized = normalizeAverageChars(probe.averageCharsPerLine);
 
   let score = 0;
-  if (probe.hasJp) {
+  if (probe.hasJapaneseCaptions === true) {
     score += 3;
   }
-  if (probe.hasManualJp) {
+  if (probe.manualJapaneseCaptions === true) {
     score += 2;
   }
   if (contentType === "thinking_narrative") {
@@ -129,8 +149,12 @@ export function scoreVideo(candidate: SearchHit, probe: CaptionProbeResult): Sco
   if (contentType === "travel_aesthetic") {
     score -= 3;
   }
-  score += probe.speechDensity * 1.5;
-  score += avgCharsNormalized * 1.5;
+  if (probe.speechDensity !== null) {
+    score += probe.speechDensity * 1.5;
+  }
+  if (avgCharsNormalized !== null) {
+    score += avgCharsNormalized * 1.5;
+  }
 
   return {
     ...candidate,
@@ -153,20 +177,22 @@ export function compareByFullSystem(a: ScoredVideo, b: ScoredVideo): number {
     return typeWeightDifference;
   }
 
-  if (b.probe.hasJp !== a.probe.hasJp) {
-    return Number(b.probe.hasJp) - Number(a.probe.hasJp);
+  if (b.probe.hasJapaneseCaptions !== a.probe.hasJapaneseCaptions) {
+    return Number(b.probe.hasJapaneseCaptions === true) - Number(a.probe.hasJapaneseCaptions === true);
   }
 
-  if (b.probe.hasManualJp !== a.probe.hasManualJp) {
-    return Number(b.probe.hasManualJp) - Number(a.probe.hasManualJp);
+  if (b.probe.manualJapaneseCaptions !== a.probe.manualJapaneseCaptions) {
+    return Number(b.probe.manualJapaneseCaptions === true) - Number(a.probe.manualJapaneseCaptions === true);
   }
 
-  if (b.avgCharsNormalized !== a.avgCharsNormalized) {
-    return b.avgCharsNormalized - a.avgCharsNormalized;
+  const avgCharsDifference = compareNullableNumberDesc(a.avgCharsNormalized, b.avgCharsNormalized);
+  if (avgCharsDifference !== 0) {
+    return avgCharsDifference;
   }
 
-  if (b.probe.speechDensity !== a.probe.speechDensity) {
-    return b.probe.speechDensity - a.probe.speechDensity;
+  const densityDifference = compareNullableNumberDesc(a.probe.speechDensity, b.probe.speechDensity);
+  if (densityDifference !== 0) {
+    return densityDifference;
   }
 
   return a.sourceOrder - b.sourceOrder;

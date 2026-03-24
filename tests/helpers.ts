@@ -12,7 +12,8 @@ export async function readFixture(name: string): Promise<string> {
 
 export function createFixtureCommandRunner(options: {
   searchJson: string;
-  videoInfoJson: string;
+  videoInfoJson?: string;
+  listSubsOutput?: string;
   transcriptText: string;
 }): CommandRunner {
   return {
@@ -26,7 +27,11 @@ export function createFixtureCommandRunner(options: {
       }
 
       if (args.includes("--dump-single-json")) {
-        return { exitCode: 0, stdout: options.videoInfoJson, stderr: "" };
+        return { exitCode: 0, stdout: options.videoInfoJson ?? "{}", stderr: "" };
+      }
+
+      if (args.includes("--list-subs")) {
+        return { exitCode: 0, stdout: options.listSubsOutput ?? "", stderr: "" };
       }
 
       if (args.includes("--write-subs") || args.includes("--write-auto-subs")) {
@@ -46,4 +51,3 @@ export function createFixtureCommandRunner(options: {
     },
   };
 }
-

@@ -1,5 +1,5 @@
 import { test } from "node:test";
-import { deepEqual, equal, ok } from "node:assert/strict";
+import { deepEqual, equal, match, ok } from "node:assert/strict";
 import { buildEvaluationReport, computePrecisionAt10, computeTop10TypeMix } from "../src/eval.js";
 import type { ReviewLabel, ScoredVideo } from "../src/types.js";
 
@@ -15,9 +15,13 @@ function makeVideo(videoId: string, contentType: ScoredVideo["contentType"] = "v
     sourceOrder: Number(videoId.slice(-1)),
     source: "yt-dlp",
     probe: {
-      hasJp: true,
-      hasManualJp: true,
-      hasAutoJp: false,
+      status: "ok",
+      captionState: "captions_japanese_manual",
+      hasAnyCaptions: true,
+      hasJapaneseCaptions: true,
+      manualJapaneseCaptions: true,
+      autoJapaneseCaptions: false,
+      japaneseCaptionKind: "manual",
       availableLanguages: ["ja"],
       durationSeconds: 120,
       lines: 3,
@@ -114,4 +118,50 @@ test("evaluation report passes when full system beats both baselines and hits ta
   ok(Math.abs(report.deltaRanking - 0.2) < 1e-9);
   ok(Math.abs(report.deltaTotal - 0.5) < 1e-9);
   equal(report.falsePositiveRate, 0.2);
+  equal(report.validRun, true);
+});
+
+test("evaluation report marks invalid runs when caption detection rate collapses", () => {
+  const report = buildEvaluationReport({
+    raw: {
+      precisionAt10: 0.3,
+      labeledGood: 3,
+      labeledMid: 2,
+      labeledBad: 5,
+      evaluatedCount: 10,
+      labeledCount: 10,
+      falsePositiveRate: 0.5,
+    },
+    filtered: {
+      precisionAt10: 0.3,
+      labeledGood: 3,
+      labeledMid: 2,
+      labeledBad: 5,
+      evaluatedCount: 10,
+      labeledCount: 10,
+      falsePositiveRate: 0.5,
+    },
+    full: {
+      precisionAt10: 0.1,
+      labeledGood: 1,
+      labeledMid: 1,
+      labeledBad: 8,
+      evaluatedCount: 10,
+      labeledCount: 10,
+      falsePositiveRate: 0.8,
+    },
+    captionDetectionRate: 0.12,
+    removalRate: 0.2,
+    top10TypeMix: {
+      vlog_personal: 10,
+      thinking_narrative: 0,
+      travel_aesthetic: 0,
+      learning: 0,
+      music: 0,
+      unknown: 0,
+    },
+  });
+
+  equal(report.validRun, false);
+  match(report.verdict, /INVALID_RUN/);
 });

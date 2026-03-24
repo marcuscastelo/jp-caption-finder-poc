@@ -81,7 +81,8 @@ export function formatReviewPrompt(video: ReviewDeckEntry, index: number, total:
     `[${index + 1}/${total}] ${video.title}`,
     video.webpageUrl,
     `Lists: ${formatDeckFlags(video)}`,
-    `Type: ${video.contentType} | JP: ${video.probe.hasJp ? "yes" : "no"} | Manual: ${video.probe.hasManualJp ? "yes" : "no"} | Density: ${video.probe.speechDensity.toFixed(3)} | Avg chars: ${video.probe.averageCharsPerLine.toFixed(1)}`,
+    `Type: ${video.contentType} | Probe: ${video.probe.status} | State: ${video.probe.captionState}`,
+    `JP: ${String(video.probe.hasJapaneseCaptions)} | Manual: ${String(video.probe.manualJapaneseCaptions)} | Density: ${video.probe.speechDensity === null ? "-" : video.probe.speechDensity.toFixed(3)} | Avg chars: ${video.probe.averageCharsPerLine === null ? "-" : video.probe.averageCharsPerLine.toFixed(1)}`,
     "Label (GOOD/MID/BAD): ",
   ].join("\n");
 }

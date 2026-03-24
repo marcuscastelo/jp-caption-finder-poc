@@ -16,6 +16,8 @@ export interface PipelineOptions {
   captionProber?: CaptionProberLike;
   concurrency?: number;
   logger?: (message: string) => void;
+  captionDebug?: boolean;
+  captionDebugSampleSize?: number;
 }
 
 export interface CaptionProberLike {
@@ -77,6 +79,8 @@ export async function runPipeline(options: PipelineOptions): Promise<PipelineRes
     createCaptionProber({
       commandRunner: options.commandRunner,
       logger: options.logger,
+      debugMode: options.captionDebug,
+      debugSampleSize: options.captionDebugSampleSize,
     });
   const searchHits = (await collectSearchHits(searchProvider, options.queries, options.topK, options.logger)).slice(
     0,
@@ -103,18 +107,47 @@ export async function runPipeline(options: PipelineOptions): Promise<PipelineRes
   const probeStats = scoredVideos.reduce(
     (acc, video) => {
       acc.total += 1;
-      if (video.probe.hasJp) {
-        acc.hasJp += 1;
+      if (video.probe.status === "ok") {
+        acc.ok += 1;
+      } else if (video.probe.status === "error") {
+        acc.error += 1;
+      } else {
+        acc.unknown += 1;
       }
-      if (video.probe.hasManualJp) {
-        acc.manualJp += 1;
+
+      if (video.probe.hasJapaneseCaptions === true) {
+        acc.hasJapaneseCaptions += 1;
       }
-      if (video.probe.hasAutoJp) {
-        acc.autoJp += 1;
+
+      if (video.probe.manualJapaneseCaptions === true) {
+        acc.japaneseManualCount += 1;
+      }
+
+      if (video.probe.autoJapaneseCaptions === true) {
+        acc.japaneseAutoCount += 1;
+      }
+
+      if (video.probe.captionState === "captions_non_japanese") {
+        acc.captionsNonJapaneseCount += 1;
+      } else if (video.probe.captionState === "no_captions") {
+        acc.noCaptionsCount += 1;
+      } else if (video.probe.captionState === "captions_unknown") {
+        acc.captionsUnknownCount += 1;
       }
       return acc;
     },
-    { total: 0, hasJp: 0, manualJp: 0, autoJp: 0 }
+    {
+      total: 0,
+      ok: 0,
+      error: 0,
+      unknown: 0,
+      hasJapaneseCaptions: 0,
+      japaneseManualCount: 0,
+      japaneseAutoCount: 0,
+      captionsNonJapaneseCount: 0,
+      noCaptionsCount: 0,
+      captionsUnknownCount: 0,
+    }
   );
 
   return {

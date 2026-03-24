@@ -1,7 +1,14 @@
 import { readFile, readdir, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { CaptionProbeResult, CaptionKind, SearchHit } from "./types.js";
-import type { CommandRunner } from "./command-runner.js";
+import type {
+  CaptionKind,
+  CaptionProbeResult,
+  CaptionState,
+  CaptionTrackSummary,
+  JapaneseCaptionKind,
+  SearchHit,
+} from "./types.js";
+import type { CommandError, CommandRunner } from "./command-runner.js";
 import { clamp, stripCaptionDecorations } from "./utils.js";
 import { getYtDlpCookieArgs } from "./yt-dlp.js";
 
@@ -12,6 +19,22 @@ export interface CaptionProber {
 export interface CaptionProberOptions {
   commandRunner: CommandRunner;
   logger?: (message: string) => void;
+  debugMode?: boolean;
+  debugSampleSize?: number;
+}
+
+interface ParsedCaptionList {
+  status: "ok" | "unknown";
+  hasAnyCaptions: boolean | null;
+  hasJapaneseCaptions: boolean | null;
+  manualJapaneseCaptions: boolean | null;
+  autoJapaneseCaptions: boolean | null;
+  japaneseCaptionKind: JapaneseCaptionKind | null;
+  captionState: CaptionState;
+  availableLanguages: string[];
+  tracks: CaptionTrackSummary[];
+  manualJapaneseLanguages: string[];
+  autoJapaneseLanguages: string[];
 }
 
 const YT_DLP_TIMEOUT_MS = 120_000;
@@ -29,34 +52,30 @@ function languagePriority(language: string): number {
   if (normalized.startsWith("ja-")) {
     return 1;
   }
-  if (normalized === "jpn") {
+  if (normalized.startsWith("ja_")) {
     return 2;
   }
-  if (normalized.includes("ja")) {
+  if (normalized === "jpn") {
     return 3;
+  }
+  if (normalized.includes("ja")) {
+    return 4;
   }
   return 100;
 }
 
-function findJapaneseTrack(trackMap: any): string | undefined {
-  if (!trackMap || typeof trackMap !== "object") {
-    return undefined;
-  }
-
-  const keys = Object.keys(trackMap).filter((language) => isJapaneseLanguage(language));
-  if (keys.length === 0) {
-    return undefined;
-  }
-
-  return keys.sort((a, b) => languagePriority(a) - languagePriority(b))[0];
+function uniqueSortedLanguages(languages: string[]): string[] {
+  return Array.from(new Set(languages)).sort((a, b) => languagePriority(a) - languagePriority(b) || a.localeCompare(b));
 }
 
-function collectLanguages(trackMap: any): string[] {
-  if (!trackMap || typeof trackMap !== "object") {
-    return [];
-  }
+function pickPreferredJapaneseLanguage(languages: string[]): string | undefined {
+  const matches = uniqueSortedLanguages(languages.filter((language) => isJapaneseLanguage(language)));
+  return matches[0];
+}
 
-  return Object.keys(trackMap).sort((a, b) => a.localeCompare(b));
+function extractLanguageCode(line: string): string | undefined {
+  const match = line.match(/^([A-Za-z0-9][A-Za-z0-9_-]*)\b/);
+  return match?.[1];
 }
 
 function parseTranscriptText(rawText: string): { lines: number; totalChars: number; sample: string } {
@@ -105,6 +124,196 @@ async function makeTempDir(prefix: string): Promise<string> {
   return dir;
 }
 
+function buildEmptyProbe(
+  candidate: SearchHit,
+  options: {
+    status: "error" | "unknown";
+    rawSource?: string;
+    errorMessage?: string;
+  }
+): CaptionProbeResult {
+  return {
+    status: options.status,
+    captionState: "captions_unknown",
+    hasAnyCaptions: null,
+    hasJapaneseCaptions: null,
+    manualJapaneseCaptions: null,
+    autoJapaneseCaptions: null,
+    japaneseCaptionKind: "unknown",
+    availableLanguages: [],
+    rawSource: options.rawSource,
+    errorMessage: options.errorMessage,
+    durationSeconds:
+      candidate.durationSeconds !== undefined && Number.isFinite(candidate.durationSeconds)
+        ? clamp(candidate.durationSeconds, 0, Number.MAX_SAFE_INTEGER)
+        : undefined,
+    lines: null,
+    totalChars: null,
+    averageCharsPerLine: null,
+    speechDensity: null,
+    secondsPerLine: null,
+  };
+}
+
+function combineCommandOutput(stdout: string, stderr: string): string {
+  return [stdout, stderr].filter((value) => value.trim().length > 0).join("\n").trim();
+}
+
+// yt-dlp prints a human-readable table, so we parse only section headers and
+// the first token of each row. If the output shape is unfamiliar, we keep the
+// result as unknown instead of guessing absence.
+export function parseListSubsOutput(rawSource: string): ParsedCaptionList {
+  const lines = rawSource.split(/\r?\n/);
+  const manualTracks: CaptionTrackSummary[] = [];
+  const autoTracks: CaptionTrackSummary[] = [];
+  let section: "manual" | "auto" | null = null;
+  let sawRelevantHeader = false;
+  let sawExplicitNoSubtitles = false;
+  let sawExplicitNoAutomaticCaptions = false;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      continue;
+    }
+
+    if (/available subtitles for/i.test(line)) {
+      section = "manual";
+      sawRelevantHeader = true;
+      continue;
+    }
+
+    if (/available automatic captions for/i.test(line)) {
+      section = "auto";
+      sawRelevantHeader = true;
+      continue;
+    }
+
+    if (/has no subtitles/i.test(line)) {
+      sawExplicitNoSubtitles = true;
+      continue;
+    }
+
+    if (/has no automatic captions/i.test(line)) {
+      sawExplicitNoAutomaticCaptions = true;
+      continue;
+    }
+
+    if (/^language\b/i.test(line) || /^\[info\]/i.test(line) || /^warning:/i.test(line)) {
+      continue;
+    }
+
+    if (!section) {
+      continue;
+    }
+
+    const language = extractLanguageCode(line);
+    if (!language) {
+      continue;
+    }
+
+    const track: CaptionTrackSummary = {
+      language,
+      kind: section === "manual" ? "manual" : "auto",
+    };
+
+    if (section === "manual") {
+      manualTracks.push(track);
+    } else {
+      autoTracks.push(track);
+    }
+  }
+
+  const allTracks = [...manualTracks, ...autoTracks];
+  const availableLanguages = uniqueSortedLanguages(allTracks.map((track) => track.language));
+  const manualJapaneseLanguages = uniqueSortedLanguages(
+    manualTracks.map((track) => track.language).filter((language) => isJapaneseLanguage(language))
+  );
+  const autoJapaneseLanguages = uniqueSortedLanguages(
+    autoTracks.map((track) => track.language).filter((language) => isJapaneseLanguage(language))
+  );
+
+  if (!sawRelevantHeader && !sawExplicitNoSubtitles && !sawExplicitNoAutomaticCaptions && allTracks.length === 0) {
+    return {
+      status: "unknown",
+      hasAnyCaptions: null,
+      hasJapaneseCaptions: null,
+      manualJapaneseCaptions: null,
+      autoJapaneseCaptions: null,
+      japaneseCaptionKind: "unknown",
+      captionState: "captions_unknown",
+      availableLanguages: [],
+      tracks: [],
+      manualJapaneseLanguages: [],
+      autoJapaneseLanguages: [],
+    };
+  }
+
+  const manualJapaneseCaptions = manualJapaneseLanguages.length > 0;
+  const autoJapaneseCaptions = autoJapaneseLanguages.length > 0;
+  const hasJapaneseCaptions = manualJapaneseCaptions || autoJapaneseCaptions;
+  const hasAnyCaptions = allTracks.length > 0;
+
+  let japaneseCaptionKind: JapaneseCaptionKind | null = null;
+  if (manualJapaneseCaptions && autoJapaneseCaptions) {
+    japaneseCaptionKind = "both";
+  } else if (manualJapaneseCaptions) {
+    japaneseCaptionKind = "manual";
+  } else if (autoJapaneseCaptions) {
+    japaneseCaptionKind = "auto";
+  }
+
+  let captionState: CaptionState;
+  if (hasJapaneseCaptions) {
+    captionState = manualJapaneseCaptions ? "captions_japanese_manual" : "captions_japanese_auto";
+  } else if (hasAnyCaptions) {
+    captionState = "captions_non_japanese";
+  } else {
+    captionState = "no_captions";
+  }
+
+  return {
+    status: "ok",
+    hasAnyCaptions,
+    hasJapaneseCaptions,
+    manualJapaneseCaptions,
+    autoJapaneseCaptions,
+    japaneseCaptionKind,
+    captionState,
+    availableLanguages,
+    tracks: allTracks,
+    manualJapaneseLanguages,
+    autoJapaneseLanguages,
+  };
+}
+
+async function listCaptions(
+  candidate: SearchHit,
+  commandRunner: CommandRunner
+): Promise<{ ok: true; rawSource: string } | { ok: false; rawSource: string; errorMessage: string }> {
+  try {
+    const result = await commandRunner.run(
+      "yt-dlp",
+      ["--list-subs", "--no-playlist", ...getYtDlpCookieArgs(), candidate.webpageUrl],
+      {
+        timeoutMs: YT_DLP_TIMEOUT_MS,
+      }
+    );
+
+    return {
+      ok: true,
+      rawSource: combineCommandOutput(result.stdout, result.stderr),
+    };
+  } catch (error: unknown) {
+    const commandError = error as Partial<CommandError>;
+    return {
+      ok: false,
+      rawSource: combineCommandOutput(String(commandError.stdout ?? ""), String(commandError.stderr ?? "")),
+      errorMessage: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 async function downloadCaptionSample(
   candidate: SearchHit,
   kind: "manual" | "auto",
@@ -115,7 +324,7 @@ async function downloadCaptionSample(
 
   try {
     const outputTemplate = join(tempDir, "%(id)s.%(ext)s");
-    const result = await commandRunner.run(
+    await commandRunner.run(
       "yt-dlp",
       [
         "--skip-download",
@@ -134,8 +343,6 @@ async function downloadCaptionSample(
       }
     );
 
-    void result;
-
     const files = await readdir(tempDir);
     const subtitleFile = files.find((file: string) => /\.(vtt|srt|ass|json3)$/i.test(file));
     if (!subtitleFile) {
@@ -150,62 +357,69 @@ async function downloadCaptionSample(
   }
 }
 
-async function loadVideoInfo(
-  candidate: SearchHit,
-  commandRunner: CommandRunner,
-  logger?: (message: string) => void
-): Promise<any | undefined> {
-  try {
-    const result = await commandRunner.run(
-      "yt-dlp",
-      [
-        "--dump-single-json",
-        "--skip-download",
-        "--no-playlist",
-        ...getYtDlpCookieArgs(),
-        candidate.webpageUrl,
-      ],
-      {
-        timeoutMs: YT_DLP_TIMEOUT_MS,
-      }
-    );
-
-    return JSON.parse(result.stdout) as any;
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    logger?.(`[probe] ${candidate.videoId} metadata unavailable via yt-dlp: ${message}`);
-    return undefined;
+function formatNullableBoolean(value: boolean | null): string {
+  if (value === true) {
+    return "yes";
   }
+  if (value === false) {
+    return "no";
+  }
+  return "unknown";
 }
 
-function pickJapaneseKindAndLanguage(
-  info: any
-): { manualLanguage?: string; autoLanguage?: string; availableLanguages: string[] } {
-  const subtitles = info?.subtitles ?? {};
-  const automaticCaptions = info?.automatic_captions ?? {};
-  const manualLanguage = findJapaneseTrack(subtitles);
-  const autoLanguage = findJapaneseTrack(automaticCaptions);
-  const availableLanguages = Array.from(
-    new Set([...collectLanguages(subtitles), ...collectLanguages(automaticCaptions)])
-  );
-
-  return {
-    manualLanguage,
-    autoLanguage,
-    availableLanguages,
-  };
+function formatCaptionDebugOutput(candidate: SearchHit, probe: CaptionProbeResult): string {
+  return [
+    "[caption-debug]",
+    `video=${candidate.videoId}`,
+    `title=${candidate.title}`,
+    "raw:",
+    probe.rawSource || "<empty>",
+    "",
+    "parsed:",
+    `status=${probe.status}`,
+    `captionState=${probe.captionState}`,
+    `hasAnyCaptions=${String(probe.hasAnyCaptions)}`,
+    `hasJapaneseCaptions=${String(probe.hasJapaneseCaptions)}`,
+    `japaneseCaptionKind=${probe.japaneseCaptionKind ?? "null"}`,
+    `availableLanguages=[${probe.availableLanguages.join(",")}]`,
+  ].join("\n");
 }
 
 export function createCaptionProber(options: CaptionProberOptions): CaptionProber {
+  let debugSamplesLogged = 0;
+  const debugSampleSize = options.debugSampleSize ?? 5;
+
   return {
     async probe(candidate: SearchHit): Promise<CaptionProbeResult> {
-      const info = await loadVideoInfo(candidate, options.commandRunner, options.logger);
-      const durationSeconds = candidate.durationSeconds ?? Number(info?.duration);
-      const { manualLanguage, autoLanguage, availableLanguages } = pickJapaneseKindAndLanguage(info);
+      const listResult = await listCaptions(candidate, options.commandRunner);
+      if (!listResult.ok) {
+        const failedProbe = buildEmptyProbe(candidate, {
+          status: "error",
+          rawSource: listResult.rawSource || undefined,
+          errorMessage: listResult.errorMessage,
+        });
+        options.logger?.(
+          `[probe] ${candidate.videoId} status=error state=${failedProbe.captionState} jp=unknown kind=unknown`
+        );
+        if (options.debugMode && debugSamplesLogged < debugSampleSize) {
+          debugSamplesLogged += 1;
+          options.logger?.(formatCaptionDebugOutput(candidate, failedProbe));
+        }
+        return failedProbe;
+      }
+
+      const parsed = parseListSubsOutput(listResult.rawSource);
+      const durationSeconds =
+        candidate.durationSeconds !== undefined && Number.isFinite(candidate.durationSeconds)
+          ? clamp(candidate.durationSeconds, 0, Number.MAX_SAFE_INTEGER)
+          : undefined;
 
       let downloadedKind: CaptionKind | undefined;
       let downloadedLanguage: string | undefined;
       let transcriptText: string | undefined;
+
+      const manualLanguage = pickPreferredJapaneseLanguage(parsed.manualJapaneseLanguages);
+      const autoLanguage = pickPreferredJapaneseLanguage(parsed.autoJapaneseLanguages);
 
       if (manualLanguage) {
         transcriptText = await downloadCaptionSample(candidate, "manual", manualLanguage, options.commandRunner);
@@ -223,7 +437,7 @@ export function createCaptionProber(options: CaptionProberOptions): CaptionProbe
         }
       }
 
-      if (!transcriptText && manualLanguage) {
+      if (!transcriptText && manualLanguage && manualLanguage !== "ja") {
         transcriptText = await downloadCaptionSample(candidate, "manual", "ja", options.commandRunner);
         if (transcriptText) {
           downloadedKind = "manual";
@@ -231,7 +445,7 @@ export function createCaptionProber(options: CaptionProberOptions): CaptionProbe
         }
       }
 
-      if (!transcriptText && autoLanguage) {
+      if (!transcriptText && autoLanguage && autoLanguage !== "ja") {
         transcriptText = await downloadCaptionSample(candidate, "auto", "ja", options.commandRunner);
         if (transcriptText) {
           downloadedKind = "auto";
@@ -239,52 +453,60 @@ export function createCaptionProber(options: CaptionProberOptions): CaptionProbe
         }
       }
 
-      const transcriptStats = transcriptText
-        ? parseTranscriptText(transcriptText)
-        : { lines: 0, totalChars: 0, sample: "" };
-
+      const transcriptStats = transcriptText ? parseTranscriptText(transcriptText) : undefined;
       const speechDensity =
-        durationSeconds && durationSeconds > 0
-          ? transcriptStats.lines / durationSeconds
-          : 0;
-
+        transcriptStats && durationSeconds && durationSeconds > 0 ? transcriptStats.lines / durationSeconds : null;
       const secondsPerLine =
-        transcriptStats.lines > 0 && durationSeconds && durationSeconds > 0
+        transcriptStats && transcriptStats.lines > 0 && durationSeconds && durationSeconds > 0
           ? durationSeconds / transcriptStats.lines
-          : 0;
-
+          : null;
       const averageCharsPerLine =
-        transcriptStats.lines > 0 ? transcriptStats.totalChars / transcriptStats.lines : 0;
+        transcriptStats && transcriptStats.lines > 0 ? transcriptStats.totalChars / transcriptStats.lines : null;
 
-      const probe = {
-        hasJp: Boolean(manualLanguage || autoLanguage),
-        hasManualJp: Boolean(manualLanguage),
-        hasAutoJp: Boolean(autoLanguage),
-        availableLanguages,
+      const errorMessage =
+        parsed.hasJapaneseCaptions === true && !transcriptStats
+          ? "Japanese captions detected but transcript download failed."
+          : undefined;
+
+      const probe: CaptionProbeResult = {
+        status: parsed.status,
+        captionState: parsed.captionState,
+        hasAnyCaptions: parsed.hasAnyCaptions,
+        hasJapaneseCaptions: parsed.hasJapaneseCaptions,
+        manualJapaneseCaptions: parsed.manualJapaneseCaptions,
+        autoJapaneseCaptions: parsed.autoJapaneseCaptions,
+        japaneseCaptionKind: parsed.japaneseCaptionKind,
+        availableLanguages: parsed.availableLanguages,
         downloadedLanguage,
         downloadedKind,
-        durationSeconds: Number.isFinite(durationSeconds) ? clamp(Number(durationSeconds), 0, Number.MAX_SAFE_INTEGER) : undefined,
-        lines: transcriptStats.lines,
-        totalChars: transcriptStats.totalChars,
+        rawSource: listResult.rawSource || undefined,
+        errorMessage,
+        durationSeconds,
+        lines: transcriptStats?.lines ?? null,
+        totalChars: transcriptStats?.totalChars ?? null,
         averageCharsPerLine,
         speechDensity,
         secondsPerLine,
-        transcriptSample: transcriptStats.sample || undefined,
+        transcriptSample: transcriptStats?.sample || undefined,
       };
 
       options.logger?.(
         [
           "[probe]",
           candidate.videoId,
-          `jp=${probe.hasJp ? "yes" : "no"}`,
-          `manual=${probe.hasManualJp ? "yes" : "no"}`,
-          `auto=${probe.hasAutoJp ? "yes" : "no"}`,
-          `kind=${probe.downloadedKind ?? "-"}`,
-          `lang=${probe.downloadedLanguage ?? "-"}`,
-          `lines=${probe.lines}`,
-          `density=${probe.speechDensity.toFixed(3)}`,
+          `status=${probe.status}`,
+          `state=${probe.captionState}`,
+          `jp=${formatNullableBoolean(probe.hasJapaneseCaptions)}`,
+          `kind=${probe.japaneseCaptionKind ?? "null"}`,
+          `lines=${probe.lines ?? "-"}`,
+          `density=${probe.speechDensity === null ? "-" : probe.speechDensity.toFixed(3)}`,
         ].join(" ")
       );
+
+      if (options.debugMode && debugSamplesLogged < debugSampleSize) {
+        debugSamplesLogged += 1;
+        options.logger?.(formatCaptionDebugOutput(candidate, probe));
+      }
 
       return probe;
     },
