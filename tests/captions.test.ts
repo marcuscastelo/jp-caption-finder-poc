@@ -1,7 +1,14 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
 import { equal, match, ok } from "node:assert/strict";
-import type { CommandRunner } from "../src/command-runner.js";
-import { createCaptionProber, parseListSubsOutput, parseTranscriptText } from "../src/captions.js";
+import { CommandError, type CommandRunner } from "../src/command-runner.js";
+import {
+  classifyProbeError,
+  createCaptionProber,
+  parseListSubsOutput,
+  parseTranscriptText,
+} from "../src/captions.js";
 import type { SearchHit } from "../src/types.js";
 import { createFixtureCommandRunner, readFixture } from "./helpers.js";
 
@@ -58,7 +65,11 @@ test("caption prober extracts nullable caption features without collapsing unkno
     transcriptText: await readFixture("sample.vtt"),
   });
 
-  const prober = createCaptionProber({ commandRunner: runner });
+  const prober = createCaptionProber({
+    commandRunner: runner,
+    maxRetries: 0,
+    minCommandIntervalMs: 0,
+  });
   const probe = await prober.probe(candidate);
 
   equal(probe.status, "ok");
@@ -156,9 +167,114 @@ test("caption prober keeps probe failures as error/unknown instead of false/zero
 
   equal(probe.status, "error");
   equal(probe.captionState, "captions_unknown");
+  equal(probe.errorType, "rate_limited");
   equal(probe.hasJapaneseCaptions, null);
   equal(probe.manualJapaneseCaptions, null);
   equal(probe.lines, null);
   equal(probe.speechDensity, null);
   match(probe.errorMessage ?? "", /list-subs failed/i);
+});
+
+test("probe error classifier distinguishes throttling, network and login failures", () => {
+  equal(classifyProbeError({ errorMessage: "HTTP Error 429: Too Many Requests" }), "rate_limited");
+  equal(classifyProbeError({ errorMessage: "Command timed out after 120s" }), "network_error");
+  equal(classifyProbeError({ errorMessage: "Sign in to confirm your age" }), "login_required");
+});
+
+test("caption prober retries transient throttling, opens the circuit breaker and recovers", async () => {
+  let listSubsAttempts = 0;
+  const logs: string[] = [];
+
+  const runner: CommandRunner = {
+    async run(command, args) {
+      if (command !== "yt-dlp") {
+        throw new Error(`Unexpected command: ${command}`);
+      }
+
+      if (!args.includes("--list-subs")) {
+        throw new Error(`Unexpected yt-dlp args: ${args.join(" ")}`);
+      }
+
+      listSubsAttempts += 1;
+      if (listSubsAttempts < 3) {
+        throw new CommandError("yt-dlp", args, 1, "", "HTTP Error 429");
+      }
+
+      return {
+        exitCode: 0,
+        stdout: LIST_SUBS_NO_CAPTIONS,
+        stderr: "",
+      };
+    },
+  };
+
+  const prober = createCaptionProber({
+    commandRunner: runner,
+    logger: (message) => {
+      logs.push(message);
+    },
+    maxRetries: 3,
+    baseBackoffMs: 1,
+    backoffJitterMs: 0,
+    minCommandIntervalMs: 0,
+    circuitBreakerThreshold: 2,
+    circuitBreakerCooldownMs: 1,
+    sleep: async () => {},
+    random: () => 0,
+  });
+
+  const probe = await prober.probe(candidate);
+
+  equal(probe.status, "ok");
+  equal(listSubsAttempts, 3);
+  ok(logs.some((message) => message.includes("[probe-error]") && message.includes("type=rate_limited")));
+  ok(logs.some((message) => message.includes("[probe-retry]") && message.includes("next_attempt=2/4")));
+  ok(logs.some((message) => message.includes("[circuit-breaker] state=OPEN")));
+  ok(logs.some((message) => message.includes("[circuit-breaker] state=CLOSED")));
+});
+
+test("caption prober keeps partial caption info when transcript download fails after list-subs succeeds", async () => {
+  const runner: CommandRunner = {
+    async run(command, args) {
+      if (command !== "yt-dlp") {
+        throw new Error(`Unexpected command: ${command}`);
+      }
+
+      if (args.includes("--list-subs")) {
+        return {
+          exitCode: 0,
+          stdout: LIST_SUBS_WITH_MANUAL_AND_AUTO,
+          stderr: "",
+        };
+      }
+
+      if (args.includes("--write-subs") || args.includes("--write-auto-subs")) {
+        const outputIndex = args.indexOf("--output");
+        const outputTemplate = outputIndex >= 0 ? args[outputIndex + 1] : undefined;
+        if (!outputTemplate) {
+          throw new Error("Missing output template");
+        }
+
+        const outputDir = outputTemplate.split("/").slice(0, -1).join("/") || ".";
+        await mkdir(outputDir, { recursive: true });
+        await writeFile(join(outputDir, "not-a-subtitle.txt"), "oops", "utf8");
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+
+      throw new Error(`Unexpected yt-dlp args: ${args.join(" ")}`);
+    },
+  };
+
+  const prober = createCaptionProber({
+    commandRunner: runner,
+    maxRetries: 0,
+    minCommandIntervalMs: 0,
+  });
+  const probe = await prober.probe(candidate);
+
+  equal(probe.status, "error");
+  equal(probe.errorType, "yt_dlp_error");
+  equal(probe.hasJapaneseCaptions, true);
+  equal(probe.captionState, "captions_japanese_manual");
+  equal(probe.lines, null);
 });

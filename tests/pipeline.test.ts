@@ -1,9 +1,13 @@
+import { mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { equal, ok } from "node:assert/strict";
 import { runPipeline } from "../src/pipeline.js";
 import type { CaptionProbeResult, SearchHit } from "../src/types.js";
 import type { SearchProvider } from "../src/search.js";
 import type { CaptionProberLike } from "../src/pipeline.js";
+import { getProbeRunStatePath } from "../src/storage.js";
 import { createFixtureCommandRunner, readFixture } from "./helpers.js";
 
 test("pipeline builds raw, filtered and full rankings with hard filters applied", async () => {
@@ -130,6 +134,7 @@ test("pipeline builds raw, filtered and full rankings with hard filters applied"
     queries: ["vlog 日本", "海外生活 日本人"],
     topK: 3,
     maxVideos: 10,
+    dataDir: await mkdtemp(join(tmpdir(), "jp-caption-pipeline-")),
     commandRunner: runner,
     searchProvider,
     captionProber,
@@ -144,5 +149,244 @@ test("pipeline builds raw, filtered and full rankings with hard filters applied"
   equal(result.fullSystemRanking[0]?.videoId, "good");
   equal(result.filteredOutCount, 1);
   equal(result.probeStats.ok, 2);
+  equal(result.probeStats.successRate, 1);
+  equal(result.probeStats.errorBreakdown.rate_limited, 0);
   ok(result.probeStats.hasJapaneseCaptions >= 2);
+});
+
+test("pipeline reuses stable probe cache across runs", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "jp-caption-cache-"));
+  const searchResults: SearchHit[] = [
+    {
+      videoId: "cached-video",
+      title: "海外生活 vlog",
+      channelTitle: "Kana",
+      webpageUrl: "https://www.youtube.com/watch?v=cached-video",
+      query: "vlog 日本",
+      queryIndex: 0,
+      matchedQueries: ["vlog 日本"],
+      matchedQueryIndices: [0],
+      searchRank: 0,
+      sourceOrder: 0,
+      source: "yt-dlp",
+    },
+  ];
+  const searchProvider: SearchProvider = {
+    async search(_query, options) {
+      return searchResults.filter((item) => item.queryIndex === options.queryIndex);
+    },
+  };
+  let probeCalls = 0;
+  const stableProbe: CaptionProbeResult = {
+    status: "ok",
+    captionState: "captions_japanese_manual",
+    hasAnyCaptions: true,
+    hasJapaneseCaptions: true,
+    manualJapaneseCaptions: true,
+    autoJapaneseCaptions: false,
+    japaneseCaptionKind: "manual",
+    availableLanguages: ["ja"],
+    downloadedLanguage: "ja",
+    downloadedKind: "manual",
+    durationSeconds: 120,
+    lines: 5,
+    totalChars: 55,
+    averageCharsPerLine: 11,
+    speechDensity: 0.041,
+    secondsPerLine: 24,
+    subtitleSegmentCount: 5,
+    subtitleTimedSegmentCount: 5,
+    subtitleAverageCharsPerSegment: 11,
+    subtitleAverageSegmentDurationSeconds: 2,
+    subtitleSegmentsPerMinute: 2.5,
+    subtitleOralityScore: 0.7,
+    subtitleReadabilityPenalty: 0.2,
+    speechPlausibilityScore: 0.75,
+    suspiciousReadOnly: false,
+    transcriptSample: "今日は東京に行きます。",
+  };
+  const captionProber: CaptionProberLike = {
+    async probe() {
+      probeCalls += 1;
+      return stableProbe;
+    },
+  };
+  const runner = createFixtureCommandRunner({
+    searchJson: await readFixture("yt-dlp-search.json"),
+    videoInfoJson: await readFixture("yt-dlp-video-info.json"),
+    transcriptText: await readFixture("sample.vtt"),
+  });
+
+  await runPipeline({
+    queries: ["vlog 日本"],
+    topK: 3,
+    maxVideos: 10,
+    dataDir: tempDir,
+    commandRunner: runner,
+    searchProvider,
+    captionProber,
+  });
+
+  const cachedOnlyProber: CaptionProberLike = {
+    async probe() {
+      probeCalls += 1;
+      throw new Error("cache should have been used");
+    },
+  };
+
+  const secondRun = await runPipeline({
+    queries: ["vlog 日本"],
+    topK: 3,
+    maxVideos: 10,
+    dataDir: tempDir,
+    commandRunner: runner,
+    searchProvider,
+    captionProber: cachedOnlyProber,
+  });
+
+  equal(probeCalls, 1);
+  equal(secondRun.probeStats.ok, 1);
+});
+
+test("pipeline leaves retryable probe failures pending and retries them on resume", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "jp-caption-resume-"));
+  const queries = ["vlog 日本"];
+  const searchResults: SearchHit[] = [
+    {
+      videoId: "resume-video",
+      title: "海外生活 vlog",
+      channelTitle: "Kana",
+      webpageUrl: "https://www.youtube.com/watch?v=resume-video",
+      query: "vlog 日本",
+      queryIndex: 0,
+      matchedQueries: ["vlog 日本"],
+      matchedQueryIndices: [0],
+      searchRank: 0,
+      sourceOrder: 0,
+      source: "yt-dlp",
+    },
+  ];
+  const searchProvider: SearchProvider = {
+    async search(_query, options) {
+      return searchResults.filter((item) => item.queryIndex === options.queryIndex);
+    },
+  };
+  const runner = createFixtureCommandRunner({
+    searchJson: await readFixture("yt-dlp-search.json"),
+    videoInfoJson: await readFixture("yt-dlp-video-info.json"),
+    transcriptText: await readFixture("sample.vtt"),
+  });
+  let secondRunCalls = 0;
+
+  await runPipeline({
+    queries,
+    topK: 3,
+    maxVideos: 10,
+    dataDir: tempDir,
+    commandRunner: runner,
+    searchProvider,
+    captionProber: {
+      async probe() {
+        return {
+          status: "error",
+          captionState: "captions_unknown",
+          hasAnyCaptions: null,
+          hasJapaneseCaptions: null,
+          manualJapaneseCaptions: null,
+          autoJapaneseCaptions: null,
+          japaneseCaptionKind: "unknown",
+          availableLanguages: [],
+          errorType: "rate_limited",
+          errorMessage: "HTTP Error 429",
+          lines: null,
+          totalChars: null,
+          averageCharsPerLine: null,
+          speechDensity: null,
+          secondsPerLine: null,
+          subtitleSegmentCount: null,
+          subtitleTimedSegmentCount: null,
+          subtitleAverageCharsPerSegment: null,
+          subtitleAverageSegmentDurationSeconds: null,
+          subtitleSegmentsPerMinute: null,
+          subtitleOralityScore: null,
+          subtitleReadabilityPenalty: null,
+          speechPlausibilityScore: null,
+          suspiciousReadOnly: null,
+        };
+      },
+    },
+  });
+
+  const statePath = getProbeRunStatePath(
+    {
+      queries,
+      topK: 3,
+      maxVideos: 10,
+    },
+    join(tempDir, "probe-runs")
+  );
+  const firstState = JSON.parse(await readFile(statePath, "utf8")) as {
+    pendingVideos: string[];
+    processedVideos: string[];
+    completed: boolean;
+  };
+
+  equal(firstState.pendingVideos.includes("resume-video"), true);
+  equal(firstState.processedVideos.includes("resume-video"), false);
+  equal(firstState.completed, false);
+
+  const resumedRun = await runPipeline({
+    queries,
+    topK: 3,
+    maxVideos: 10,
+    dataDir: tempDir,
+    resume: true,
+    commandRunner: runner,
+    searchProvider,
+    captionProber: {
+      async probe() {
+        secondRunCalls += 1;
+        return {
+          status: "ok",
+          captionState: "captions_japanese_manual",
+          hasAnyCaptions: true,
+          hasJapaneseCaptions: true,
+          manualJapaneseCaptions: true,
+          autoJapaneseCaptions: false,
+          japaneseCaptionKind: "manual",
+          availableLanguages: ["ja"],
+          downloadedLanguage: "ja",
+          downloadedKind: "manual",
+          durationSeconds: 120,
+          lines: 4,
+          totalChars: 40,
+          averageCharsPerLine: 10,
+          speechDensity: 0.033,
+          secondsPerLine: 30,
+          subtitleSegmentCount: 4,
+          subtitleTimedSegmentCount: 4,
+          subtitleAverageCharsPerSegment: 10,
+          subtitleAverageSegmentDurationSeconds: 2,
+          subtitleSegmentsPerMinute: 2,
+          subtitleOralityScore: 0.7,
+          subtitleReadabilityPenalty: 0.2,
+          speechPlausibilityScore: 0.8,
+          suspiciousReadOnly: false,
+          transcriptSample: "今日は東京に行きます。",
+        };
+      },
+    },
+  });
+
+  const secondState = JSON.parse(await readFile(statePath, "utf8")) as {
+    pendingVideos: string[];
+    processedVideos: string[];
+    completed: boolean;
+  };
+
+  equal(secondRunCalls, 1);
+  equal(resumedRun.probeStats.ok, 1);
+  equal(secondState.pendingVideos.includes("resume-video"), false);
+  equal(secondState.processedVideos.includes("resume-video"), true);
+  equal(secondState.completed, true);
 });

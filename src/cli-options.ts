@@ -7,6 +7,7 @@ export interface ParsedArgs {
   maxVideos: number;
   review: boolean;
   captionDebug: boolean;
+  resume: boolean;
   apiKey?: string;
   help: boolean;
   mode: RunMode;
@@ -49,6 +50,7 @@ export function parseArgs(
   let maxVideos = 300;
   let review = true;
   let captionDebug = false;
+  let resume = false;
   let apiKey = env.YOUTUBE_API_KEY;
   let help = false;
   let mode: RunMode = "eval";
@@ -74,6 +76,11 @@ export function parseArgs(
 
     if (arg === "--caption-debug") {
       captionDebug = true;
+      continue;
+    }
+
+    if (arg === "--resume") {
+      resume = true;
       continue;
     }
 
@@ -150,6 +157,7 @@ export function parseArgs(
     maxVideos,
     review,
     captionDebug,
+    resume,
     apiKey,
     help,
     mode,

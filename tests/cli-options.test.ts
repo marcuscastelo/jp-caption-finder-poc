@@ -23,7 +23,15 @@ test("cli options keep eval defaults and resolve the v1 query preset", () => {
 
   equal(args.mode, "eval");
   equal(args.previewQuality, "strict");
+  equal(args.resume, false);
   equal(args.topK, 30);
   equal(args.maxVideos, 300);
   deepEqual(resolveQueries(args.queries), [...DEFAULT_QUERIES_V1]);
+});
+
+test("cli options parse resume without affecting the chosen mode", () => {
+  const args = parseArgs(["--mode", "preview", "--resume"]);
+
+  equal(args.mode, "preview");
+  equal(args.resume, true);
 });

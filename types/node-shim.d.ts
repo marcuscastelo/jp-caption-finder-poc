@@ -13,6 +13,10 @@ declare module "node:child_process" {
   export const spawn: any;
 }
 
+declare module "crypto" {
+  export const createHash: any;
+}
+
 declare module "node:fs/promises" {
   export const access: any;
   export const mkdir: any;

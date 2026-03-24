@@ -28,11 +28,12 @@ function printUsage(): void {
   console.log(`jp-caption-finder
 
 Usage:
-  jp-caption-finder [--mode eval|preview] [--query "text"]... [--top-k 30] [--max-videos 300] [--preview-quality strict|balanced] [--no-review] [--caption-debug] [--api-key KEY]
+  jp-caption-finder [--mode eval|preview] [--query "text"]... [--top-k 30] [--max-videos 300] [--preview-quality strict|balanced] [--resume] [--no-review] [--caption-debug] [--api-key KEY]
 
 Examples:
   jp-caption-finder --mode preview
   jp-caption-finder --mode=preview --preview-quality balanced --query "vlog 日本" --query "海外生活 日本人"
+  jp-caption-finder --mode preview --resume
   jp-caption-finder --mode eval --top-k 20 --max-videos 60
 
 Environment:
@@ -233,6 +234,11 @@ async function runEvalMode(
   console.log(`Queries: ${queries.join(" | ")}`);
   console.log(`Candidates collected: ${result.candidates.length}`);
   console.log(`Caption probe status: ok=${result.probeStats.ok}, error=${result.probeStats.error}, unknown=${result.probeStats.unknown}`);
+  console.log(`Probe success rate: ${formatDecimal(result.probeStats.successRate * 100, 1)}%`);
+  console.log(`Probe error rate: ${formatDecimal(result.probeStats.errorRate * 100, 1)}%`);
+  console.log(
+    `Probe error breakdown: ${formatTypeMix(result.probeStats.errorBreakdown)}`
+  );
   console.log(
     `Captions: ${result.probeStats.hasJapaneseCaptions}/${result.probeStats.total} JP, ${result.probeStats.japaneseManualCount} manual, ${result.probeStats.japaneseAutoCount} auto`
   );
@@ -253,10 +259,10 @@ async function runEvalMode(
   );
   console.log("\nEvaluation");
   console.log(
-    `Caption probe ok rate: ${formatDecimal((result.probeStats.ok / Math.max(result.probeStats.total, 1)) * 100, 1)}%`
+    `Caption probe ok rate: ${formatDecimal(result.probeStats.successRate * 100, 1)}%`
   );
   console.log(
-    `Caption probe error rate: ${formatDecimal((result.probeStats.error / Math.max(result.probeStats.total, 1)) * 100, 1)}%`
+    `Caption probe error rate: ${formatDecimal(result.probeStats.errorRate * 100, 1)}%`
   );
   console.log(
     `Caption probe unknown rate: ${formatDecimal((result.probeStats.unknown / Math.max(result.probeStats.total, 1)) * 100, 1)}%`
@@ -324,7 +330,7 @@ async function main(): Promise<number> {
   const log = createLogger();
 
   log(
-    `[cli] start mode=${args.mode} queries=${queries.length} topK=${args.topK} maxVideos=${args.maxVideos} review=${reviewEnabled ? "on" : "off"} preview_quality=${args.previewQuality}`
+    `[cli] start mode=${args.mode} queries=${queries.length} topK=${args.topK} maxVideos=${args.maxVideos} review=${reviewEnabled ? "on" : "off"} preview_quality=${args.previewQuality} resume=${args.resume ? "on" : "off"}`
   );
 
   const result = await runPipeline({
@@ -335,6 +341,7 @@ async function main(): Promise<number> {
     commandRunner,
     logger: log,
     captionDebug: args.captionDebug,
+    resume: args.resume,
   });
 
   if (args.mode === "preview") {
@@ -343,6 +350,9 @@ async function main(): Promise<number> {
       `[preview] quality=${previewReport.quality} unique_high_confidence=${previewReport.uniqueHighConfidenceCount}/${previewReport.totalCandidates} coverage_at_3=${previewReport.coverageAt3Count}/${previewReport.sections.length}`
     );
     console.log(`Queries: ${queries.join(" | ")}`);
+    console.log(`Probe success rate: ${formatDecimal(result.probeStats.successRate * 100, 1)}%`);
+    console.log(`Probe error rate: ${formatDecimal(result.probeStats.errorRate * 100, 1)}%`);
+    console.log(`Probe error breakdown: ${formatTypeMix(result.probeStats.errorBreakdown)}`);
     console.log(renderPreviewReport(previewReport));
     return 0;
   }

@@ -4,6 +4,13 @@ import { compareByBaseline, compareByFullSystem, scoreVideo } from "./scoring.js
 import { mapLimit } from "./utils.js";
 import { createSearchProvider, type SearchProvider } from "./search.js";
 import type { CommandRunner } from "./command-runner.js";
+import {
+  createProbeCacheStore,
+  createProbeRunStateStore,
+  getDefaultDataDir,
+  getDefaultProbeCachePath,
+  isStableProbeResult,
+} from "./storage.js";
 
 export interface PipelineOptions {
   queries: string[];
@@ -18,6 +25,8 @@ export interface PipelineOptions {
   logger?: (message: string) => void;
   captionDebug?: boolean;
   captionDebugSampleSize?: number;
+  resume?: boolean;
+  dataDir?: string;
 }
 
 export interface CaptionProberLike {
@@ -87,7 +96,7 @@ async function collectSearchHits(
 
 export async function runPipeline(options: PipelineOptions): Promise<PipelineResult> {
   options.logger?.(
-    `[pipeline] start queries=${options.queries.length} topK=${options.topK} maxVideos=${options.maxVideos}`
+    `[pipeline] start queries=${options.queries.length} topK=${options.topK} maxVideos=${options.maxVideos} resume=${options.resume === true ? "on" : "off"}`
   );
   const searchProvider =
     options.searchProvider ??
@@ -113,12 +122,54 @@ export async function runPipeline(options: PipelineOptions): Promise<PipelineRes
   options.logger?.(`[pipeline] unique candidates=${searchHits.length}`);
   options.logger?.(`[probe] scoring ${searchHits.length} videos`);
 
+  const dataDir = options.dataDir ?? getDefaultDataDir();
+  const probeCache = await createProbeCacheStore(getDefaultProbeCachePath(dataDir));
+  const probeRunState = await createProbeRunStateStore({
+    queries: options.queries,
+    topK: options.topK,
+    maxVideos: options.maxVideos,
+    dataDir,
+  });
+  await probeRunState.initialize(
+    searchHits.map((candidate) => candidate.videoId),
+    options.resume === true
+  );
+  options.logger?.(`[storage] probe_cache=${probeCache.path}`);
+  options.logger?.(`[storage] probe_run_state=${probeRunState.path}`);
+
   const scoredVideos = await mapLimit(
     searchHits,
-    options.concurrency ?? 3,
-    async (candidate) => scoreVideo(candidate, await prober.probe(candidate))
+    options.concurrency ?? 2,
+    async (candidate) => {
+      const cachedProbe = probeCache.get(candidate.videoId);
+      if (cachedProbe) {
+        options.logger?.(
+          `[probe-cache] hit video=${candidate.videoId} status=${cachedProbe.status} errorType=${cachedProbe.errorType ?? "none"}`
+        );
+        await probeRunState.markResult(candidate.videoId, cachedProbe, {
+          stable: true,
+          source: "cache",
+        });
+        return scoreVideo(candidate, cachedProbe);
+      }
+
+      const probe = await prober.probe(candidate);
+      const stable = isStableProbeResult(probe);
+
+      if (stable) {
+        await probeCache.set(candidate.videoId, probe);
+      }
+
+      await probeRunState.markResult(candidate.videoId, probe, {
+        stable,
+        source: "live",
+      });
+
+      return scoreVideo(candidate, probe);
+    }
   );
   options.logger?.(`[probe] completed ${scoredVideos.length}/${searchHits.length} videos`);
+  await probeRunState.complete();
 
   const rawBaselineRanking = [...scoredVideos].sort(compareByBaseline);
   const filteredBaselineRanking = rawBaselineRanking.filter((video) => !video.isHardFiltered);
@@ -135,6 +186,7 @@ export async function runPipeline(options: PipelineOptions): Promise<PipelineRes
         acc.ok += 1;
       } else if (video.probe.status === "error") {
         acc.error += 1;
+        acc.errorBreakdown[video.probe.errorType ?? "unknown"] += 1;
       } else {
         acc.unknown += 1;
       }
@@ -165,14 +217,28 @@ export async function runPipeline(options: PipelineOptions): Promise<PipelineRes
       ok: 0,
       error: 0,
       unknown: 0,
+      successRate: 0,
+      errorRate: 0,
       hasJapaneseCaptions: 0,
       japaneseManualCount: 0,
       japaneseAutoCount: 0,
       captionsNonJapaneseCount: 0,
       noCaptionsCount: 0,
       captionsUnknownCount: 0,
+      errorBreakdown: {
+        rate_limited: 0,
+        network_error: 0,
+        yt_dlp_error: 0,
+        parse_error: 0,
+        geo_blocked: 0,
+        login_required: 0,
+        unknown: 0,
+      },
     }
   );
+
+  probeStats.successRate = probeStats.total > 0 ? probeStats.ok / probeStats.total : 0;
+  probeStats.errorRate = probeStats.total > 0 ? probeStats.error / probeStats.total : 0;
 
   return {
     queries: options.queries,

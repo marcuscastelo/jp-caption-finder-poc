@@ -3,6 +3,14 @@ export type ReviewLabel = "GOOD" | "MID" | "BAD";
 export type CaptionKind = "manual" | "auto" | "mixed" | "unknown";
 export type JapaneseCaptionKind = "manual" | "auto" | "both" | "unknown";
 export type CaptionProbeStatus = "ok" | "error" | "unknown";
+export type ProbeErrorType =
+  | "rate_limited"
+  | "network_error"
+  | "yt_dlp_error"
+  | "parse_error"
+  | "geo_blocked"
+  | "login_required"
+  | "unknown";
 export type CaptionState =
   | "no_captions"
   | "captions_non_japanese"
@@ -57,6 +65,8 @@ export interface CaptionProbeResult {
   downloadedKind?: CaptionKind;
   rawSource?: string;
   errorMessage?: string;
+  errorType?: ProbeErrorType;
+  attempts?: number;
   durationSeconds?: number;
   lines: number | null;
   totalChars: number | null;
@@ -98,12 +108,15 @@ export interface PipelineResult {
     ok: number;
     error: number;
     unknown: number;
+    successRate: number;
+    errorRate: number;
     hasJapaneseCaptions: number;
     japaneseManualCount: number;
     japaneseAutoCount: number;
     captionsNonJapaneseCount: number;
     noCaptionsCount: number;
     captionsUnknownCount: number;
+    errorBreakdown: Record<ProbeErrorType, number>;
   };
   filteredOutCount: number;
 }

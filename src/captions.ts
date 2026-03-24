@@ -6,9 +6,10 @@ import type {
   CaptionState,
   CaptionTrackSummary,
   JapaneseCaptionKind,
+  ProbeErrorType,
   SearchHit,
 } from "./types.js";
-import type { CommandError, CommandRunner } from "./command-runner.js";
+import { CommandError, type CommandRunner, type CommandRunResult } from "./command-runner.js";
 import { clamp, stripCaptionDecorations } from "./utils.js";
 import { getYtDlpCookieArgs } from "./yt-dlp.js";
 
@@ -21,6 +22,14 @@ export interface CaptionProberOptions {
   logger?: (message: string) => void;
   debugMode?: boolean;
   debugSampleSize?: number;
+  maxRetries?: number;
+  baseBackoffMs?: number;
+  backoffJitterMs?: number;
+  minCommandIntervalMs?: number;
+  circuitBreakerThreshold?: number;
+  circuitBreakerCooldownMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  random?: () => number;
 }
 
 interface ParsedCaptionList {
@@ -43,6 +52,22 @@ interface TranscriptCue {
   text: string;
 }
 
+interface ProbeCommandFailure {
+  errorType: ProbeErrorType;
+  errorMessage: string;
+  rawSource: string;
+  retryable: boolean;
+}
+
+interface ProbeCommandSuccess {
+  result: CommandRunResult;
+  attempts: number;
+}
+
+interface ProbeFailureResult extends ProbeCommandFailure {
+  attempts: number;
+}
+
 export interface TranscriptStats {
   lines: number;
   totalChars: number;
@@ -59,6 +84,12 @@ export interface TranscriptStats {
 }
 
 const YT_DLP_TIMEOUT_MS = 120_000;
+const DEFAULT_MAX_RETRIES = 3;
+const DEFAULT_BASE_BACKOFF_MS = 2_500;
+const DEFAULT_BACKOFF_JITTER_MS = 1_000;
+const DEFAULT_MIN_COMMAND_INTERVAL_MS = 200;
+const DEFAULT_CIRCUIT_BREAKER_THRESHOLD = 5;
+const DEFAULT_CIRCUIT_BREAKER_COOLDOWN_MS = 60_000;
 const ORAL_FILLER_TOKENS = [
   "えっと",
   "えーと",
@@ -78,6 +109,105 @@ const ORAL_FILLER_TOKENS = [
 ];
 
 const ORAL_PUNCTUATION_PATTERN = /[〜…!?！？]/g;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+export function isRetryableProbeErrorType(errorType: ProbeErrorType): boolean {
+  return errorType === "rate_limited" || errorType === "network_error" || errorType === "yt_dlp_error";
+}
+
+export function classifyProbeError(options: {
+  error?: unknown;
+  rawSource?: string;
+  errorMessage?: string;
+}): ProbeErrorType {
+  const directErrorType =
+    typeof options.error === "object" &&
+    options.error &&
+    "errorType" in options.error &&
+    typeof (options.error as { errorType?: unknown }).errorType === "string"
+      ? ((options.error as { errorType: ProbeErrorType }).errorType as ProbeErrorType)
+      : undefined;
+
+  if (directErrorType) {
+    return directErrorType;
+  }
+
+  const haystack = [options.errorMessage, options.rawSource]
+    .filter((value): value is string => typeof value === "string" && value.length > 0)
+    .join("\n")
+    .toLowerCase();
+
+  if (
+    haystack.includes("429") ||
+    haystack.includes("too many requests") ||
+    haystack.includes("rate limit") ||
+    haystack.includes("throttl")
+  ) {
+    return "rate_limited";
+  }
+
+  if (
+    haystack.includes("timeout") ||
+    haystack.includes("timed out") ||
+    haystack.includes("econn") ||
+    haystack.includes("eai_again") ||
+    haystack.includes("enotfound") ||
+    haystack.includes("network is unreachable") ||
+    haystack.includes("temporary failure") ||
+    haystack.includes("connection reset")
+  ) {
+    return "network_error";
+  }
+
+  if (
+    haystack.includes("sign in to confirm your age") ||
+    haystack.includes("login required") ||
+    haystack.includes("authentication required") ||
+    haystack.includes("cookies") ||
+    haystack.includes("confirm you’re not a bot")
+  ) {
+    return "login_required";
+  }
+
+  if (
+    haystack.includes("not available in your country") ||
+    haystack.includes("geo-restricted") ||
+    haystack.includes("geo restricted") ||
+    haystack.includes("this video is not available in your region")
+  ) {
+    return "geo_blocked";
+  }
+
+  if (
+    haystack.includes("parse") ||
+    haystack.includes("unexpected output") ||
+    haystack.includes("subtitle file missing")
+  ) {
+    return "parse_error";
+  }
+
+  if (options.error instanceof CommandError || haystack.includes("yt-dlp")) {
+    return "yt_dlp_error";
+  }
+
+  return "unknown";
+}
+
+class ProbeStageError extends Error {
+  readonly errorType?: ProbeErrorType;
+  readonly rawSource?: string;
+
+  constructor(message: string, options: { errorType?: ProbeErrorType; rawSource?: string } = {}) {
+    super(message);
+    this.errorType = options.errorType;
+    this.rawSource = options.rawSource;
+  }
+}
 
 function isJapaneseLanguage(language: string): boolean {
   const normalized = language.trim().toLowerCase();
@@ -417,6 +547,8 @@ function buildEmptyProbe(
     status: "error" | "unknown";
     rawSource?: string;
     errorMessage?: string;
+    errorType?: ProbeErrorType;
+    attempts?: number;
   }
 ): CaptionProbeResult {
   return {
@@ -430,6 +562,8 @@ function buildEmptyProbe(
     availableLanguages: [],
     rawSource: options.rawSource,
     errorMessage: options.errorMessage,
+    errorType: options.errorType,
+    attempts: options.attempts,
     durationSeconds:
       candidate.durationSeconds !== undefined && Number.isFinite(candidate.durationSeconds)
         ? clamp(candidate.durationSeconds, 0, Number.MAX_SAFE_INTEGER)
@@ -453,6 +587,31 @@ function buildEmptyProbe(
 
 function combineCommandOutput(stdout: string, stderr: string): string {
   return [stdout, stderr].filter((value) => value.trim().length > 0).join("\n").trim();
+}
+
+function extractErrorRawSource(error: unknown): string {
+  if (error instanceof CommandError) {
+    return combineCommandOutput(error.stdout, error.stderr);
+  }
+
+  if (typeof error === "object" && error) {
+    const stdout =
+      "stdout" in error && typeof (error as { stdout?: unknown }).stdout === "string"
+        ? String((error as { stdout?: string }).stdout ?? "")
+        : "";
+    const stderr =
+      "stderr" in error && typeof (error as { stderr?: unknown }).stderr === "string"
+        ? String((error as { stderr?: string }).stderr ?? "")
+        : "";
+    const rawSource =
+      "rawSource" in error && typeof (error as { rawSource?: unknown }).rawSource === "string"
+        ? String((error as { rawSource?: string }).rawSource ?? "")
+        : "";
+
+    return combineCommandOutput(combineCommandOutput(stdout, stderr), rawSource);
+  }
+
+  return "";
 }
 
 // yt-dlp prints a human-readable table, so we parse only section headers and
@@ -585,27 +744,53 @@ export function parseListSubsOutput(rawSource: string): ParsedCaptionList {
 
 async function listCaptions(
   candidate: SearchHit,
-  commandRunner: CommandRunner
-): Promise<{ ok: true; rawSource: string } | { ok: false; rawSource: string; errorMessage: string }> {
+  executeYtDlp: (candidate: SearchHit, stage: string, args: string[]) => Promise<ProbeCommandSuccess>
+): Promise<{ ok: true; rawSource: string; attempts: number } | { ok: false; failure: ProbeFailureResult }> {
   try {
-    const result = await commandRunner.run(
-      "yt-dlp",
-      ["--list-subs", "--no-playlist", ...getYtDlpCookieArgs(), candidate.webpageUrl],
-      {
-        timeoutMs: YT_DLP_TIMEOUT_MS,
-      }
-    );
+    const { result, attempts } = await executeYtDlp(candidate, "list-subs", [
+      "--list-subs",
+      "--no-playlist",
+      ...getYtDlpCookieArgs(),
+      candidate.webpageUrl,
+    ]);
 
     return {
       ok: true,
       rawSource: combineCommandOutput(result.stdout, result.stderr),
+      attempts,
     };
   } catch (error: unknown) {
-    const commandError = error as Partial<CommandError>;
     return {
       ok: false,
-      rawSource: combineCommandOutput(String(commandError.stdout ?? ""), String(commandError.stderr ?? "")),
-      errorMessage: error instanceof Error ? error.message : String(error),
+      failure: {
+        attempts:
+          typeof error === "object" && error && "attempts" in error && Number.isFinite((error as { attempts: number }).attempts)
+            ? (error as { attempts: number }).attempts
+            : 1,
+        errorType: classifyProbeError({
+          error,
+          rawSource:
+            typeof error === "object" && error && "rawSource" in error
+              ? String((error as { rawSource?: string }).rawSource ?? "")
+              : "",
+          errorMessage: error instanceof Error ? error.message : String(error),
+        }),
+        rawSource:
+          typeof error === "object" && error && "rawSource" in error
+            ? String((error as { rawSource?: string }).rawSource ?? "")
+            : "",
+        errorMessage: error instanceof Error ? error.message : String(error),
+        retryable: isRetryableProbeErrorType(
+          classifyProbeError({
+            error,
+            rawSource:
+              typeof error === "object" && error && "rawSource" in error
+                ? String((error as { rawSource?: string }).rawSource ?? "")
+                : "",
+            errorMessage: error instanceof Error ? error.message : String(error),
+          })
+        ),
+      },
     };
   }
 }
@@ -614,15 +799,16 @@ async function downloadCaptionSample(
   candidate: SearchHit,
   kind: "manual" | "auto",
   language: string,
-  commandRunner: CommandRunner
-): Promise<string | undefined> {
+  executeYtDlp: (candidate: SearchHit, stage: string, args: string[]) => Promise<ProbeCommandSuccess>
+): Promise<
+  | { ok: true; transcriptText?: string; attempts: number }
+  | { ok: false; failure: ProbeFailureResult }
+> {
   const tempDir = await makeTempDir("jp-caption-finder");
 
   try {
     const outputTemplate = join(tempDir, "%(id)s.%(ext)s");
-    await commandRunner.run(
-      "yt-dlp",
-      [
+    const { attempts } = await executeYtDlp(candidate, `${kind}-download`, [
         "--skip-download",
         kind === "manual" ? "--write-subs" : "--write-auto-subs",
         "--sub-langs",
@@ -633,21 +819,46 @@ async function downloadCaptionSample(
         outputTemplate,
         ...getYtDlpCookieArgs(),
         candidate.webpageUrl,
-      ],
-      {
-        timeoutMs: YT_DLP_TIMEOUT_MS,
-      }
-    );
+      ]);
 
     const files = await readdir(tempDir);
     const subtitleFile = files.find((file: string) => /\.(vtt|srt|ass|json3)$/i.test(file));
     if (!subtitleFile) {
-      return undefined;
+      throw new ProbeStageError("Subtitle file missing after yt-dlp download.", {
+        errorType: "yt_dlp_error",
+      });
     }
 
-    return readFile(join(tempDir, subtitleFile), "utf8");
-  } catch {
-    return undefined;
+    return {
+      ok: true,
+      transcriptText: await readFile(join(tempDir, subtitleFile), "utf8"),
+      attempts,
+    };
+  } catch (error: unknown) {
+    const errorType = classifyProbeError({
+      error,
+      rawSource:
+        typeof error === "object" && error && "rawSource" in error
+          ? String((error as { rawSource?: string }).rawSource ?? "")
+          : "",
+      errorMessage: error instanceof Error ? error.message : String(error),
+    });
+    return {
+      ok: false,
+      failure: {
+        attempts:
+          typeof error === "object" && error && "attempts" in error && Number.isFinite((error as { attempts: number }).attempts)
+            ? (error as { attempts: number }).attempts
+            : 1,
+        errorType,
+        rawSource:
+          typeof error === "object" && error && "rawSource" in error
+            ? String((error as { rawSource?: string }).rawSource ?? "")
+            : "",
+        errorMessage: error instanceof Error ? error.message : String(error),
+        retryable: isRetryableProbeErrorType(errorType),
+      },
+    };
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }
@@ -693,19 +904,155 @@ function formatCaptionDebugOutput(candidate: SearchHit, probe: CaptionProbeResul
 export function createCaptionProber(options: CaptionProberOptions): CaptionProber {
   let debugSamplesLogged = 0;
   const debugSampleSize = options.debugSampleSize ?? 5;
+  const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+  const baseBackoffMs = options.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
+  const backoffJitterMs = options.backoffJitterMs ?? DEFAULT_BACKOFF_JITTER_MS;
+  const minCommandIntervalMs = options.minCommandIntervalMs ?? DEFAULT_MIN_COMMAND_INTERVAL_MS;
+  const circuitBreakerThreshold = options.circuitBreakerThreshold ?? DEFAULT_CIRCUIT_BREAKER_THRESHOLD;
+  const circuitBreakerCooldownMs = options.circuitBreakerCooldownMs ?? DEFAULT_CIRCUIT_BREAKER_COOLDOWN_MS;
+  const sleepImpl = options.sleep ?? sleep;
+  const random = options.random ?? Math.random;
+  let lastCommandStartMs = 0;
+  let commandGate = Promise.resolve();
+  let consecutiveRetryableFailures = 0;
+  let circuitOpenUntilMs = 0;
+
+  async function awaitCommandSlot(): Promise<void> {
+    let release: (() => void) | undefined;
+    const previousGate = commandGate;
+    commandGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    await previousGate;
+
+    try {
+      const now = Date.now();
+      if (circuitOpenUntilMs > now) {
+        await sleepImpl(circuitOpenUntilMs - now);
+        circuitOpenUntilMs = 0;
+        consecutiveRetryableFailures = 0;
+        options.logger?.("[circuit-breaker] state=CLOSED resume processing");
+      }
+
+      const nowForPacing = Date.now();
+      const waitMs = Math.max(0, lastCommandStartMs + minCommandIntervalMs - nowForPacing);
+      if (waitMs > 0) {
+        await sleepImpl(waitMs);
+      }
+      lastCommandStartMs = Date.now();
+    } finally {
+      release?.();
+    }
+  }
+
+  function noteCommandSuccess(): void {
+    consecutiveRetryableFailures = 0;
+  }
+
+  function noteCommandFailure(failure: ProbeCommandFailure): void {
+    if (!failure.retryable) {
+      consecutiveRetryableFailures = 0;
+      return;
+    }
+
+    consecutiveRetryableFailures += 1;
+    if (consecutiveRetryableFailures < circuitBreakerThreshold) {
+      return;
+    }
+
+    circuitOpenUntilMs = Date.now() + circuitBreakerCooldownMs;
+    consecutiveRetryableFailures = 0;
+    options.logger?.(
+      `[circuit-breaker] state=OPEN reason=${failure.errorType === "rate_limited" ? "rate_limit_detected" : "error_burst_detected"} cooldown=${Math.ceil(circuitBreakerCooldownMs / 1000)}s`
+    );
+  }
+
+  function computeRetryDelayMs(attempt: number): number {
+    const jitter = Math.floor(random() * backoffJitterMs);
+    return baseBackoffMs * 2 ** (attempt - 1) + jitter;
+  }
+
+  async function executeYtDlp(candidate: SearchHit, stage: string, args: string[]): Promise<ProbeCommandSuccess> {
+    for (let attempt = 1; attempt <= maxRetries + 1; attempt += 1) {
+      await awaitCommandSlot();
+
+      try {
+        const result = await options.commandRunner.run("yt-dlp", args, {
+          timeoutMs: YT_DLP_TIMEOUT_MS,
+        });
+        noteCommandSuccess();
+        return {
+          result,
+          attempts: attempt,
+        };
+      } catch (error: unknown) {
+        const rawSource = extractErrorRawSource(error);
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        const errorType = classifyProbeError({ error, rawSource, errorMessage });
+        const failure: ProbeCommandFailure = {
+          errorType,
+          errorMessage,
+          rawSource,
+          retryable: isRetryableProbeErrorType(errorType),
+        };
+
+        noteCommandFailure(failure);
+        options.logger?.(
+          `[probe-error] video=${candidate.videoId} stage=${stage} type=${failure.errorType} attempt=${attempt}/${maxRetries + 1} message=${failure.errorMessage}`
+        );
+
+        if (!failure.retryable || attempt > maxRetries) {
+          const finalError = new ProbeStageError(failure.errorMessage, {
+            errorType: failure.errorType,
+            rawSource: failure.rawSource,
+          }) as ProbeStageError & { attempts?: number };
+          finalError.attempts = attempt;
+          throw finalError;
+        }
+
+        const delayMs = computeRetryDelayMs(attempt);
+        options.logger?.(
+          `[probe-retry] video=${candidate.videoId} stage=${stage} type=${failure.errorType} next_attempt=${attempt + 1}/${maxRetries + 1} delay=${delayMs}ms`
+        );
+        await sleepImpl(delayMs);
+      }
+    }
+
+    throw new ProbeStageError("Unreachable yt-dlp retry state.", { errorType: "unknown" });
+  }
+
+  function logProbeSummary(candidate: SearchHit, probe: CaptionProbeResult): void {
+    options.logger?.(
+      [
+        "[probe]",
+        candidate.videoId,
+        `status=${probe.status}`,
+        `state=${probe.captionState}`,
+        `jp=${formatNullableBoolean(probe.hasJapaneseCaptions)}`,
+        `kind=${probe.japaneseCaptionKind ?? "null"}`,
+        `errorType=${probe.errorType ?? "none"}`,
+        `attempts=${probe.attempts ?? 1}`,
+        `lines=${probe.lines ?? "-"}`,
+        `density=${probe.speechDensity === null ? "-" : probe.speechDensity.toFixed(3)}`,
+        `plaus=${probe.speechPlausibilityScore === null ? "-" : probe.speechPlausibilityScore.toFixed(3)}`,
+        `suspicious=${probe.suspiciousReadOnly === null ? "null" : String(probe.suspiciousReadOnly)}`,
+      ].join(" ")
+    );
+  }
 
   return {
     async probe(candidate: SearchHit): Promise<CaptionProbeResult> {
-      const listResult = await listCaptions(candidate, options.commandRunner);
+      const listResult = await listCaptions(candidate, executeYtDlp);
       if (!listResult.ok) {
         const failedProbe = buildEmptyProbe(candidate, {
           status: "error",
-          rawSource: listResult.rawSource || undefined,
-          errorMessage: listResult.errorMessage,
+          rawSource: listResult.failure.rawSource || undefined,
+          errorMessage: listResult.failure.errorMessage,
+          errorType: listResult.failure.errorType,
+          attempts: listResult.failure.attempts,
         });
-        options.logger?.(
-          `[probe] ${candidate.videoId} status=error state=${failedProbe.captionState} jp=unknown kind=unknown`
-        );
+        logProbeSummary(candidate, failedProbe);
         if (options.debugMode && debugSamplesLogged < debugSampleSize) {
           debugSamplesLogged += 1;
           options.logger?.(formatCaptionDebugOutput(candidate, failedProbe));
@@ -722,39 +1069,74 @@ export function createCaptionProber(options: CaptionProberOptions): CaptionProbe
       let downloadedKind: CaptionKind | undefined;
       let downloadedLanguage: string | undefined;
       let transcriptText: string | undefined;
+      let attempts = listResult.attempts;
 
       const manualLanguage = pickPreferredJapaneseLanguage(parsed.manualJapaneseLanguages);
       const autoLanguage = pickPreferredJapaneseLanguage(parsed.autoJapaneseLanguages);
 
+      if (parsed.status === "unknown") {
+        const parseProbe = buildEmptyProbe(candidate, {
+          status: "error",
+          rawSource: listResult.rawSource || undefined,
+          errorMessage: "Unexpected --list-subs output.",
+          errorType: "parse_error",
+          attempts,
+        });
+        logProbeSummary(candidate, parseProbe);
+        if (options.debugMode && debugSamplesLogged < debugSampleSize) {
+          debugSamplesLogged += 1;
+          options.logger?.(formatCaptionDebugOutput(candidate, parseProbe));
+        }
+        return parseProbe;
+      }
+
+      let transcriptFailure: ProbeFailureResult | undefined;
+
       if (manualLanguage) {
-        transcriptText = await downloadCaptionSample(candidate, "manual", manualLanguage, options.commandRunner);
-        if (transcriptText) {
+        const downloadResult = await downloadCaptionSample(candidate, "manual", manualLanguage, executeYtDlp);
+        attempts = Math.max(attempts, downloadResult.ok ? downloadResult.attempts : downloadResult.failure.attempts);
+        if (downloadResult.ok && downloadResult.transcriptText) {
+          transcriptText = downloadResult.transcriptText;
           downloadedKind = "manual";
           downloadedLanguage = manualLanguage;
+        } else if (!downloadResult.ok) {
+          transcriptFailure = downloadResult.failure;
         }
       }
 
-      if (!transcriptText && autoLanguage) {
-        transcriptText = await downloadCaptionSample(candidate, "auto", autoLanguage, options.commandRunner);
-        if (transcriptText) {
+      if (!transcriptText && !transcriptFailure && autoLanguage) {
+        const downloadResult = await downloadCaptionSample(candidate, "auto", autoLanguage, executeYtDlp);
+        attempts = Math.max(attempts, downloadResult.ok ? downloadResult.attempts : downloadResult.failure.attempts);
+        if (downloadResult.ok && downloadResult.transcriptText) {
+          transcriptText = downloadResult.transcriptText;
           downloadedKind = "auto";
           downloadedLanguage = autoLanguage;
+        } else if (!downloadResult.ok) {
+          transcriptFailure = downloadResult.failure;
         }
       }
 
-      if (!transcriptText && manualLanguage && manualLanguage !== "ja") {
-        transcriptText = await downloadCaptionSample(candidate, "manual", "ja", options.commandRunner);
-        if (transcriptText) {
+      if (!transcriptText && !transcriptFailure && manualLanguage && manualLanguage !== "ja") {
+        const downloadResult = await downloadCaptionSample(candidate, "manual", "ja", executeYtDlp);
+        attempts = Math.max(attempts, downloadResult.ok ? downloadResult.attempts : downloadResult.failure.attempts);
+        if (downloadResult.ok && downloadResult.transcriptText) {
+          transcriptText = downloadResult.transcriptText;
           downloadedKind = "manual";
-          downloadedLanguage = manualLanguage;
+          downloadedLanguage = "ja";
+        } else if (!downloadResult.ok) {
+          transcriptFailure = downloadResult.failure;
         }
       }
 
-      if (!transcriptText && autoLanguage && autoLanguage !== "ja") {
-        transcriptText = await downloadCaptionSample(candidate, "auto", "ja", options.commandRunner);
-        if (transcriptText) {
+      if (!transcriptText && !transcriptFailure && autoLanguage && autoLanguage !== "ja") {
+        const downloadResult = await downloadCaptionSample(candidate, "auto", "ja", executeYtDlp);
+        attempts = Math.max(attempts, downloadResult.ok ? downloadResult.attempts : downloadResult.failure.attempts);
+        if (downloadResult.ok && downloadResult.transcriptText) {
+          transcriptText = downloadResult.transcriptText;
           downloadedKind = "auto";
-          downloadedLanguage = autoLanguage;
+          downloadedLanguage = "ja";
+        } else if (!downloadResult.ok) {
+          transcriptFailure = downloadResult.failure;
         }
       }
 
@@ -769,12 +1151,13 @@ export function createCaptionProber(options: CaptionProberOptions): CaptionProbe
         transcriptStats && transcriptStats.lines > 0 ? transcriptStats.totalChars / transcriptStats.lines : null;
 
       const errorMessage =
-        parsed.hasJapaneseCaptions === true && !transcriptStats
+        transcriptFailure?.errorMessage ??
+        (parsed.hasJapaneseCaptions === true && !transcriptStats
           ? "Japanese captions detected but transcript download failed."
-          : undefined;
+          : undefined);
 
       const probe: CaptionProbeResult = {
-        status: parsed.status,
+        status: transcriptFailure ? "error" : parsed.status,
         captionState: parsed.captionState,
         hasAnyCaptions: parsed.hasAnyCaptions,
         hasJapaneseCaptions: parsed.hasJapaneseCaptions,
@@ -786,6 +1169,8 @@ export function createCaptionProber(options: CaptionProberOptions): CaptionProbe
         downloadedKind,
         rawSource: listResult.rawSource || undefined,
         errorMessage,
+        errorType: transcriptFailure?.errorType,
+        attempts,
         durationSeconds,
         lines: transcriptStats?.lines ?? null,
         totalChars: transcriptStats?.totalChars ?? null,
@@ -804,20 +1189,7 @@ export function createCaptionProber(options: CaptionProberOptions): CaptionProbe
         transcriptSample: transcriptStats?.sample || undefined,
       };
 
-      options.logger?.(
-        [
-          "[probe]",
-          candidate.videoId,
-          `status=${probe.status}`,
-          `state=${probe.captionState}`,
-          `jp=${formatNullableBoolean(probe.hasJapaneseCaptions)}`,
-          `kind=${probe.japaneseCaptionKind ?? "null"}`,
-          `lines=${probe.lines ?? "-"}`,
-          `density=${probe.speechDensity === null ? "-" : probe.speechDensity.toFixed(3)}`,
-          `plaus=${probe.speechPlausibilityScore === null ? "-" : probe.speechPlausibilityScore.toFixed(3)}`,
-          `suspicious=${probe.suspiciousReadOnly === null ? "null" : String(probe.suspiciousReadOnly)}`,
-        ].join(" ")
-      );
+      logProbeSummary(candidate, probe);
 
       if (options.debugMode && debugSamplesLogged < debugSampleSize) {
         debugSamplesLogged += 1;
